@@ -98,8 +98,10 @@ def normalize_session(raw: dict, mapping: dict[str, str] | None = None) -> tuple
 
 
 def rebuild(conn: sqlite3.Connection) -> int:
-    """Fully rebuild `sessions` and `sets` from `raw_sessions`. Returns session count.
+    """Rebuild Boostcamp `sessions` and `sets` from `raw_sessions`. Returns session count.
 
+    Sessions logged with the companion app (source != 'boostcamp') are kept; only their
+    `lift` column is refreshed so lift-mapping changes apply to them too.
     Uses the lift mapping from the user profile (defaults to config.LIFT_MAP).
     """
     from .profile import exercise_to_lift
@@ -112,11 +114,27 @@ def rebuild(conn: sqlite3.Connection) -> int:
         sessions.append(s)
         sets.extend(ss)
     with conn:
-        conn.execute("DELETE FROM sets")
-        conn.execute("DELETE FROM sessions")
+        conn.execute(
+            "DELETE FROM sets WHERE session_id IN (SELECT id FROM sessions WHERE source = 'boostcamp')"
+        )
+        conn.execute("DELETE FROM sessions WHERE source = 'boostcamp'")
         _insert(conn, "sessions", sessions)
         _insert(conn, "sets", sets)
+        _remap_lifts(conn, mapping)
     return len(sessions)
+
+
+def _remap_lifts(conn: sqlite3.Connection, mapping: dict[str, str]) -> None:
+    rows = conn.execute(
+        """SELECT DISTINCT s.exercise FROM sets s JOIN sessions ss ON ss.id = s.session_id
+           WHERE ss.source != 'boostcamp'"""
+    ).fetchall()
+    for (exercise,) in rows:
+        conn.execute(
+            """UPDATE sets SET lift = ? WHERE exercise = ? AND session_id IN
+               (SELECT id FROM sessions WHERE source != 'boostcamp')""",
+            (lift_for(exercise, mapping), exercise),
+        )
 
 
 def _insert(conn: sqlite3.Connection, table: str, rows: Iterable[dict]) -> None:

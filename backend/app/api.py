@@ -8,11 +8,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import normalize, profile, stats
+from . import access, normalize, profile, stats
 from .auth import BoostcampAuthError, TokenManager, verify_credentials
 from .boostcamp import run_sync
 from .config import LIFTS, Settings
@@ -50,6 +50,14 @@ class ProfileIn(BaseModel):
 class CredentialsIn(BaseModel):
     refresh_token: str = Field(min_length=20, max_length=4096)
     api_key: str = Field(min_length=10, max_length=200)
+
+
+class LoginIn(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+    # Label shown in the token list, e.g. "Pixel 8" or "Dashboard".
+    device_name: str = Field("Dashboard", min_length=1, max_length=60)
+    # Browsers get an HttpOnly cookie; the mobile app asks for the token in the body only.
+    cookie: bool = True
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -92,6 +100,85 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
 
     def local_today() -> date:
         return (datetime.now(UTC) + timedelta(hours=settings.timezone_offset)).date()
+
+    throttle = access.LoginThrottle()
+
+    @app.middleware("http")
+    async def require_auth(request: Request, call_next):
+        path = request.url.path
+        request.state.token_id = None
+        if path == "/api" or path.startswith("/api/"):
+            token = access.extract_token(
+                request.headers.get("authorization"), request.cookies.get(access.COOKIE_NAME)
+            )
+            request.state.token_id = access.lookup_token(conn, token) if token else None
+            if (
+                settings.auth_enabled
+                and path not in access.PUBLIC_PATHS
+                and request.state.token_id is None
+            ):
+                return JSONResponse(
+                    {"detail": "Authentication required"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        return await call_next(request)
+
+    # --- auth ---------------------------------------------------------------
+
+    @app.get("/api/health")
+    async def get_health():
+        return {"ok": True}
+
+    @app.get("/api/auth/status")
+    async def get_auth_status(request: Request):
+        return {
+            "required": settings.auth_enabled,
+            "authenticated": (not settings.auth_enabled) or request.state.token_id is not None,
+        }
+
+    @app.post("/api/auth/login")
+    async def post_login(body: LoginIn, request: Request, response: Response):
+        if not settings.auth_enabled:
+            raise HTTPException(409, "Authentication is disabled (WEIGHTROOM_PASSWORD is unset)")
+        client = request.client.host if request.client else "?"
+        if throttle.blocked(client):
+            raise HTTPException(429, "Too many failed logins; try again later")
+        if not access.check_password(settings.password, body.password):
+            throttle.fail(client)
+            raise HTTPException(401, "Wrong password")
+        throttle.reset(client)
+        token_id, token = access.issue_token(conn, body.device_name.strip())
+        if body.cookie:
+            response.set_cookie(
+                access.COOKIE_NAME, token, max_age=access.COOKIE_MAX_AGE, httponly=True,
+                samesite="strict", secure=request.url.scheme == "https", path="/api",
+            )
+            return {"token_id": token_id}
+        return {"token_id": token_id, "token": token}
+
+    @app.post("/api/auth/logout")
+    async def post_logout(request: Request, response: Response):
+        if request.state.token_id is not None:
+            access.revoke_token(conn, request.state.token_id)
+        response.delete_cookie(access.COOKIE_NAME, path="/api")
+        return {"ok": True}
+
+    @app.get("/api/auth/tokens")
+    async def get_tokens(request: Request):
+        current = request.state.token_id
+        return [{**t, "current": t["id"] == current} for t in access.list_tokens(conn)]
+
+    @app.delete("/api/auth/tokens/{token_id}")
+    async def delete_token(token_id: int):
+        if not access.revoke_token(conn, token_id):
+            raise HTTPException(404, "Token not found")
+        return access.list_tokens(conn)
+
+    @app.delete("/api/auth/tokens")
+    async def delete_all_tokens(response: Response):
+        response.delete_cookie(access.COOKIE_NAME, path="/api")
+        return {"revoked": access.revoke_all(conn)}
 
     # Endpoints are `async` on purpose: they run on the event loop thread, which
     # serializes access to the single SQLite connection.

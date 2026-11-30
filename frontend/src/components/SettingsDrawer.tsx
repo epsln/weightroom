@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
-import { api, type ExerciseName, type LiftMap, type Profile, type ProfileSex, type Sex, type Units } from '../api'
+import { api, fmtRelative, type ApiToken, type ExerciseName, type LiftMap, type Profile, type ProfileSex, type Sex, type Units } from '../api'
 import { useAsync } from '../useAsync'
 import {
   BoostcampForm, Field, LiftMapEditor, SexFields, SyncIntervalField, UnitsField,
 } from './ProfileFields'
 import { CURRENT_YEAR, errMsg, todayIso } from '../profileUtils'
 
-export function SettingsDrawer({ profile, onChange, onClose }: {
+export function SettingsDrawer({ profile, onChange, onClose, authRequired, onLoggedOut }: {
   profile: Profile
   onChange: (p: Profile) => void
   onClose: () => void
+  authRequired: boolean
+  onLoggedOut: () => void
 }) {
   const [name, setName] = useState(profile.name ?? '')
   const [sex, setSex] = useState<ProfileSex | null>(profile.sex)
@@ -101,8 +103,60 @@ export function SettingsDrawer({ profile, onChange, onClose }: {
 
           <h3 className="section-title">Boostcamp</h3>
           <BoostcampForm profile={profile} onSaved={onChange} />
+
+          {authRequired && (
+            <>
+              <h3 className="section-title">Devices</h3>
+              <DevicesSection onLoggedOut={onLoggedOut} />
+            </>
+          )}
         </div>
       </aside>
+    </div>
+  )
+}
+
+function DevicesSection({ onLoggedOut }: { onLoggedOut: () => void }) {
+  const [version, setVersion] = useState(0)
+  const tokens = useAsync<ApiToken[]>(() => api.tokens(), [version])
+  const [err, setErr] = useState<string>()
+
+  const revoke = async (t: ApiToken) => {
+    setErr(undefined)
+    try {
+      await api.revokeToken(t.id)
+      if (t.current) onLoggedOut()
+      else setVersion((v) => v + 1)
+    } catch (e) {
+      setErr(errMsg(e))
+    }
+  }
+  const logout = async () => {
+    try {
+      await api.logout()
+    } finally {
+      onLoggedOut()
+    }
+  }
+
+  return (
+    <div className="stack">
+      <p className="muted small">Signed-in browsers and mobile apps. Revoking one signs it out.</p>
+      {tokens.error && <p className="error">{tokens.error}</p>}
+      {(tokens.data ?? []).map((t) => (
+        <div key={t.id} className="row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+          <span>
+            {t.name}{t.current && <span className="muted small"> · this device</span>}
+            <br />
+            <span className="muted small">last used {fmtRelative(t.last_used_at ?? t.created_at)}</span>
+          </span>
+          <button className="btn ghost" onClick={() => revoke(t)}>Revoke</button>
+        </div>
+      ))}
+      {err && <p className="error">{err}</p>}
+      <div>
+        <button className="btn ghost" onClick={logout}>Sign out</button>
+      </div>
     </div>
   )
 }

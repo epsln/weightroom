@@ -55,6 +55,8 @@ cp .env.example .env
 | `SYNC_INTERVAL_HOURS` | `6` | default; the interval chosen in Settings wins |
 | `DATABASE_PATH` | `/data/weightroom.db` | `./data/weightroom.db` when unset in dev |
 | `SYNC_ON_STARTUP` | `1` | set to `0` to skip the startup sync |
+| `WEIGHTROOM_PASSWORD` | – | enables API authentication (see below) |
+| `WEIGHTROOM_DOMAIN` / `WEIGHTROOM_TLS` / `WEIGHTROOM_BIND` | – | HTTPS profile (see below) |
 
 ## 3. Run with Docker
 
@@ -64,7 +66,35 @@ docker compose up -d --build
 
 Open <http://localhost:8000>. The SQLite database lives in the `weightroom-data` volume.
 
-The dashboard has **no authentication**. Keep it on your LAN or put it behind a reverse proxy with auth.
+Without `WEIGHTROOM_PASSWORD` the dashboard has **no authentication**: keep it on your LAN.
+
+### Authentication
+
+Set `WEIGHTROOM_PASSWORD` to require a login for every `/api` route (except `/api/health`, `/api/auth/status` and `/api/auth/login`).
+
+- Logging in issues a random token; only its SHA-256 is stored (`api_tokens`).
+- The dashboard receives it as an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS).
+- The mobile app sends `{"password", "device_name", "cookie": false}` to `POST /api/auth/login`, gets `{"token"}` back and uses `Authorization: Bearer <token>`.
+- **Settings → Devices** lists tokens and revokes them. Failed logins are throttled (10 per 15 min per client IP).
+
+### HTTPS
+
+The `https` compose profile adds a [Caddy](https://caddyserver.com) reverse proxy (`Caddyfile`):
+
+```sh
+# .env
+WEIGHTROOM_PASSWORD=<long random value>
+WEIGHTROOM_DOMAIN=weightroom.example.com   # or the ZeroTier hostname/IP
+WEIGHTROOM_TLS=internal                    # private CA; use an email for Let's Encrypt
+WEIGHTROOM_BIND=127.0.0.1                  # keep plain HTTP off the network
+
+docker compose --profile https up -d --build
+```
+
+- **Public domain**: point DNS at the server, open ports 80/443, set `WEIGHTROOM_TLS` to your email.
+- **ZeroTier only**: keep `WEIGHTROOM_TLS=internal` and install Caddy's root certificate on your phone (`docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .`).
+
+Set `WEIGHTROOM_BIND=127.0.0.1` whenever Caddy is in front: the container trusts `X-Forwarded-*` headers, so port 8000 must not be reachable directly.
 
 Prebuilt images are published to GHCR:
 
@@ -113,7 +143,9 @@ uv run python -m app.cli import history.json    # load a saved /programs/history
 
 ## How it works
 
-Each sync calls `POST /api/www/programs/history`, upserts every session's raw JSON into `raw_sessions`, and then fully rebuilds the `sessions` and `sets` tables from it. Syncs are idempotent, and changing a normalization rule (for example the lift mapping, editable in Settings; defaults live in `backend/app/config.py`) only needs a re-sync or `normalize.rebuild()`, not a re-fetch.
+Each sync calls `POST /api/www/programs/history`, upserts every session's raw JSON into `raw_sessions`, and then rebuilds the Boostcamp rows (`source = 'boostcamp'`) of the `sessions` and `sets` tables from it. Sessions logged with the companion app (`source = 'companion'`) are never touched by a sync. Syncs are idempotent, and changing a normalization rule (for example the lift mapping, editable in Settings; defaults live in `backend/app/config.py`) only needs a re-sync or `normalize.rebuild()`, not a re-fetch.
+
+Schema changes are applied on startup (`db.migrate`): new tables are created and missing columns added, so existing databases upgrade in place.
 
 | Endpoint | |
 |---|---|
@@ -129,3 +161,9 @@ Each sync calls `POST /api/www/programs/history`, upserts every session's raw JS
 | `GET /api/exercises` | distinct exercise names in history, for the lift mapping |
 | `PUT /api/boostcamp/credentials` | verify and store `{refresh_token, api_key}` encrypted |
 | `DELETE /api/boostcamp/credentials` | forget stored credentials |
+| `GET /api/health` | liveness probe (public) |
+| `GET /api/auth/status` | `{required, authenticated}` (public) |
+| `POST /api/auth/login` | `{password, device_name?, cookie?}` → token (cookie or body) |
+| `POST /api/auth/logout` | revoke the current token |
+| `GET /api/auth/tokens` | signed-in devices |
+| `DELETE /api/auth/tokens[/{id}]` | revoke one or all tokens |
