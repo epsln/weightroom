@@ -103,9 +103,38 @@ docker pull ghcr.io/epsln/weightroom:latest   # latest release (also :X.Y.Z, :X.
 docker pull ghcr.io/epsln/weightroom:develop  # tip of develop
 ```
 
+## 4. Mobile app
+
+`mobile/` is an Expo (React Native) app for logging workouts at the gym. Workouts go to `PUT /api/workouts/{id}` and show up in the dashboard like Boostcamp sessions (`source = 'companion'`). Boostcamp syncs never overwrite them, so both can be used side by side.
+
+- **Sign in** with the server's HTTPS address and `WEIGHTROOM_PASSWORD`. The app stores its token in the device keychain (`expo-secure-store`) and appears under **Settings → Devices**.
+- **Workout runner**: add exercises (from your history, or new names), check off sets with weight, reps and RPE or RIR, and mark AMRAP / drop sets (tap the set number; long-press to delete). The last session's sets are shown and used as placeholders. Warm-ups aren't logged.
+- **Rest timer** starts when a set is checked off, per-exercise duration, with a local notification when the app is in the background.
+- **Offline**: the workout in progress is saved on the phone. Finished workouts go to an upload queue that retries on launch, when the app returns to the foreground, and on pull-to-refresh. Each workout has an id generated on the phone, so retries never create duplicates.
+
+```sh
+cd mobile
+npm install
+npx expo start            # dev server
+npx expo run:android      # or run:ios: development build on a device/emulator
+npm run typecheck && npm run lint
+```
+
+Without a local Android SDK, build in the cloud with Expo Build (free Expo account; profiles in `eas.json`):
+
+```sh
+npx eas-cli@latest login
+npx eas-cli@latest build -p android --profile development   # dev client APK, then: npx expo start --dev-client
+npx eas-cli@latest build -p android --profile preview       # standalone APK, no dev server needed
+```
+
+Open the build link on the phone to install the APK. Rebuild only when native config changes (`app.json` plugins, new native packages); JS changes reload from `npx expo start`.
+
+Use a development or preview build rather than Expo Go: Expo Go doesn't apply the app's config plugins, so it won't trust Caddy's internal CA on Android. With `WEIGHTROOM_TLS=internal`, install Caddy's root certificate on the phone first, otherwise HTTPS requests fail. Android: install it as a CA certificate (the app's `plugins/withUserCertificates.js` makes it trust user CAs; release builds refuse plain HTTP). iOS: install the profile, then enable it under Settings → General → About → Certificate Trust Settings.
+
 ## Branching and releases
 
-The project uses gitflow. CI (`.github/workflows/ci.yml`) runs ruff and pytest on the backend, and oxlint and the build on the frontend, for every PR into `develop`/`main` and every push to `main`, `develop`, `release/*` and `hotfix/*`.
+The project uses gitflow. CI (`.github/workflows/ci.yml`) runs ruff and pytest on the backend, oxlint and the build on the frontend, and typecheck, lint and an Android bundle export on the mobile app, for every PR into `develop`/`main` and every push to `main`, `develop`, `release/*` and `hotfix/*`.
 
 | Branch | Image tags published |
 |---|---|
@@ -167,3 +196,6 @@ Schema changes are applied on startup (`db.migrate`): new tables are created and
 | `POST /api/auth/logout` | revoke the current token |
 | `GET /api/auth/tokens` | signed-in devices |
 | `DELETE /api/auth/tokens[/{id}]` | revoke one or all tokens |
+| `PUT /api/workouts/{wr-id}` | create or replace a workout logged in the mobile app (idempotent) |
+| `DELETE /api/workouts/{wr-id}` | delete a mobile-app workout (Boostcamp sessions can't be deleted) |
+| `GET /api/workouts/previous?exercise&exclude` | sets from the latest session containing an exercise |

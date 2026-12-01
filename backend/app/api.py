@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import access, normalize, profile, stats
+from . import access, normalize, profile, stats, workouts
 from .auth import BoostcampAuthError, TokenManager, verify_credentials
 from .boostcamp import run_sync
 from .config import LIFTS, Settings
@@ -58,6 +59,33 @@ class LoginIn(BaseModel):
     device_name: str = Field("Dashboard", min_length=1, max_length=60)
     # Browsers get an HttpOnly cookie; the mobile app asks for the token in the body only.
     cookie: bool = True
+
+
+class WorkoutSetIn(BaseModel):
+    weight_kg: float = Field(ge=0, le=1000)
+    reps: int = Field(ge=1, le=100)
+    rpe: float | None = Field(None, ge=1, le=10)
+    rir: float | None = Field(None, ge=0, le=10)
+    # Warm-ups are not logged.
+    set_type: Literal["working", "amrap", "dropset"] = "working"
+    notes: str | None = Field(None, max_length=500)
+
+
+class WorkoutExerciseIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    sets: list[WorkoutSetIn] = Field(max_length=50)
+
+
+class WorkoutIn(BaseModel):
+    finished_at: datetime
+    title: str | None = Field(None, max_length=120)
+    program: str | None = Field(None, max_length=120)
+    notes: str | None = Field(None, max_length=2000)
+    duration_sec: int | None = Field(None, ge=0, le=86400)
+    exercises: list[WorkoutExerciseIn] = Field(min_length=1, max_length=50)
+
+
+WORKOUT_ID = r"^wr-[A-Za-z0-9-]{8,64}$"
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -197,6 +225,27 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
         if detail is None:
             raise HTTPException(404, "Session not found")
         return detail
+
+    # --- companion workouts ------------------------------------------------------
+
+    @app.put("/api/workouts/{workout_id}")
+    async def put_workout(body: WorkoutIn, workout_id: str = PathParam(pattern=WORKOUT_ID)):
+        try:
+            workouts.save(conn, {"id": workout_id, **body.model_dump()})
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return stats.session_detail(conn, workout_id)
+
+    @app.delete("/api/workouts/{workout_id}")
+    async def delete_workout(workout_id: str = PathParam(pattern=WORKOUT_ID)):
+        if not workouts.delete(conn, workout_id):
+            raise HTTPException(404, "Workout not found")
+        return {"ok": True}
+
+    @app.get("/api/workouts/previous")
+    async def get_previous(exercise: str = Query(min_length=1, max_length=120),
+                           exclude: str | None = None):
+        return workouts.previous(conn, exercise, exclude)
 
     @app.get("/api/volume/weekly")
     async def get_weekly(weeks: int = Query(12, ge=1, le=520)):
