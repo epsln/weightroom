@@ -69,6 +69,7 @@ def prs(conn: sqlite3.Connection, today: date | None = None) -> dict:
 
 _SESSION_SUMMARY = """
     SELECT ss.id, ss.date, ss.finished_at, ss.title, ss.program, ss.iso_year, ss.iso_week,
+           ss.source, ss.duration_sec, ss.notes,
            COALESCE(SUM(s.volume_kg), 0) AS volume_kg,
            COUNT(s.id) AS sets,
            COALESCE(SUM(s.reps), 0) AS reps
@@ -121,7 +122,9 @@ def session_detail(conn: sqlite3.Connection, session_id: str) -> dict | None:
             {"exercise": s["exercise"], "lift": s["lift"], "volume_kg": 0.0, "best_e1rm_kg": None, "sets": []},
         )
         g["sets"].append(
-            {k: s[k] for k in ("set_idx", "weight_kg", "reps", "volume_kg", "e1rm_kg")}
+            {k: s[k] for k in ("set_idx", "weight_kg", "reps", "volume_kg", "e1rm_kg",
+                               "rpe", "rir", "set_type", "notes",
+                               "target_reps", "target_weight_kg")}
         )
         g["volume_kg"] = round(g["volume_kg"] + s["volume_kg"], 2)
         if s["e1rm_kg"] is not None and (g["best_e1rm_kg"] is None or s["e1rm_kg"] > g["best_e1rm_kg"]):

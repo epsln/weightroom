@@ -11,11 +11,11 @@ from .crypto import Cipher, SecretError
 
 PUBLIC_FIELDS = (
     "name", "sex", "dots_formula", "units", "height_cm", "birth_year",
-    "training_start", "sync_interval_hours", "onboarded_at",
+    "training_start", "sync_interval_hours", "onboarded_at", "plate_step_kg",
 )
 EDITABLE_FIELDS = (
     "name", "sex", "dots_formula", "units", "height_cm", "birth_year",
-    "training_start", "sync_interval_hours", "lift_map",
+    "training_start", "sync_interval_hours", "lift_map", "plate_step_kg",
 )
 
 
@@ -54,6 +54,10 @@ def exercise_to_lift(conn: sqlite3.Connection) -> dict[str, str]:
 
 def sync_interval(conn: sqlite3.Connection, settings: Settings) -> int:
     return _row(conn)["sync_interval_hours"] or settings.sync_interval_hours
+
+
+def plate_step(conn: sqlite3.Connection) -> float:
+    return _row(conn)["plate_step_kg"] or 2.5
 
 
 def dots_formula(conn: sqlite3.Connection) -> str:
@@ -116,6 +120,8 @@ def public(conn: sqlite3.Connection, settings: Settings, cipher: Cipher) -> dict
 
 def update(conn: sqlite3.Connection, fields: dict, complete: bool = False) -> None:
     fields = {k: v for k, v in fields.items() if k in EDITABLE_FIELDS}
+    if "plate_step_kg" in fields and fields["plate_step_kg"] is None:
+        del fields["plate_step_kg"]  # NOT NULL column
     if fields.get("sex") in ("m", "f"):
         fields["dots_formula"] = fields["sex"]
     if "lift_map" in fields and fields["lift_map"] is not None:
