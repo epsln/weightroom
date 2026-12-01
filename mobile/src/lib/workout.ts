@@ -2,6 +2,7 @@ import { randomUUID } from 'expo-crypto'
 import type { NextWorkout, SetType, Units, WorkoutUpload } from './api'
 import { localIso, parseNum, toKg } from './format'
 import { persistedStore } from './store'
+import { stopRest } from './timer'
 
 export interface DraftSet {
   key: string
@@ -50,6 +51,12 @@ export const draftStore = persistedStore<Draft | null>('weightroom.draft', null)
 export const nextStore = persistedStore<NextWorkout | null>('weightroom.next', null)
 
 export const newKey = () => randomUUID()
+
+/** Drop the workout in progress without saving anything. */
+export function abandonDraft() {
+  draftStore.set(null)
+  void stopRest()
+}
 
 export function newDraft(units: Units): Draft {
   const d = new Date()

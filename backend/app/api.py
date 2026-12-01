@@ -276,8 +276,15 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
         return {"ok": True}
 
     @app.get("/api/workouts/next")
-    async def get_next_workout():
-        return programs.next_workout(conn)
+    async def get_next_workout(day_id: int | None = None):
+        try:
+            return programs.next_workout(conn, day_id)
+        except programs.ProgramError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @app.get("/api/streak")
+    async def get_streak(weeks: int = Query(12, ge=1, le=104)):
+        return stats.week_streak(conn, today=local_today(), weeks=weeks)
 
     @app.get("/api/workouts/previous")
     async def get_previous(exercise: str = Query(min_length=1, max_length=120),
@@ -493,6 +500,13 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
     @app.get("/api/enrollments/active")
     async def get_active_enrollment():
         return programs.active_enrollment(conn)
+
+    @app.put("/api/enrollments/active")
+    async def put_active_enrollment(body: EnrollIn):
+        try:
+            return programs.move_enrollment(conn, body.week, body.day)
+        except programs.ProgramError as exc:
+            raise exercise_error(exc) from exc
 
     @app.delete("/api/enrollments/active")
     async def delete_active_enrollment():

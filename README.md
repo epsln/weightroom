@@ -200,9 +200,10 @@ Schema changes are applied on startup (`db.migrate`): new tables are created and
 | `PUT /api/workouts/{wr-id}` | create or replace a workout logged in the mobile app (idempotent) |
 | `DELETE /api/workouts/{wr-id}` | delete a mobile-app workout (Boostcamp sessions can't be deleted) |
 | `GET /api/workouts/previous?exercise&exclude` | sets from the latest session containing an exercise |
-| `GET /api/workouts/next` | current program day with resolved targets, or `null` |
+| `GET /api/workouts/next?day_id=` | current program day (or any day of the active program) with resolved targets, or `null` |
+| `GET /api/streak?weeks=12` | consecutive weeks with at least one workout, best streak, recent weeks |
 | `GET/POST /api/exercises/library`, `PUT/DELETE /api/exercises/library/{id}` | exercise library |
 | `GET /api/training-maxes`, `PUT/DELETE /api/training-maxes/{exercise_id}` | training maxes (`{weight_kg}` or `{from_estimate, pct}`) |
 | `GET/POST /api/programs`, `GET/PUT/DELETE /api/programs/{id}` | programs: weeks → days → prescriptions |
 | `GET /api/programs/{id}/export`, `POST /api/programs/import` | portable program JSON |
-| `POST /api/programs/{id}/enroll`, `GET/DELETE /api/enrollments/active` | start / inspect / stop the (single) active program |
+| `POST /api/programs/{id}/enroll`, `GET/PUT/DELETE /api/enrollments/active` | start / inspect / move the next day of / stop the (single) active program; includes `completed_day_ids` |

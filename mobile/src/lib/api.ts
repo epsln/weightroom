@@ -104,6 +104,8 @@ export interface Enrollment {
   current_week: number
   current_day: number
   active: number
+  /** Program days logged at least once in this enrollment (days can be done in any order). */
+  completed_day_ids?: number[]
 }
 
 export interface ProgramSummary {
@@ -139,6 +141,11 @@ export interface NextWorkout {
   program_day_id: number
   week_num: number
   day_num: number
+  /** The enrollment's current day (may differ when another day was picked). */
+  current_week?: number
+  current_day?: number
+  /** This day was already logged in the enrollment. */
+  completed?: boolean
   title: string
   plate_step_kg: number
   exercises: NextExercise[]
@@ -216,6 +223,97 @@ export interface WorkoutUpload {
       target_weight_kg?: number | null
     }[]
   }[]
+}
+
+// --- statistics (same endpoints as the dashboard) --------------------------------------
+
+export const LIFTS: Lift[] = ['squat', 'bench', 'deadlift']
+export const LIFT_LABEL: Record<Lift, string> = { squat: 'Squat', bench: 'Bench', deadlift: 'Deadlift' }
+
+export interface SetRef {
+  session_id: string
+  date: string
+  title: string | null
+  exercise: string
+  weight_kg: number
+  reps: number
+  volume_kg: number
+  e1rm_kg: number | null
+}
+
+export interface LiftPrs {
+  heaviest: SetRef | null
+  best_e1rm: SetRef | null
+  best_set_volume: SetRef | null
+  best_session_volume: { session_id: string; date: string; volume_kg: number; sets: number; reps: number } | null
+  rep_maxes: Record<string, SetRef | null>
+  estimated_1rm: { date: string; e1rm_kg: number } | null
+  days_since_pr: number | null
+}
+export type Prs = Record<Lift, LiftPrs>
+
+export interface LiftEstimate {
+  current: { date: string; e1rm_kg: number } | null
+  series: { date: string; e1rm_kg: number }[]
+}
+export interface LiftHistoryPoint {
+  session_id: string
+  date: string
+  best_e1rm_kg: number | null
+  top_set: { weight_kg: number; reps: number; exercise: string } | null
+}
+export interface ActualMax extends SetRef {
+  is_pr: boolean
+  running_best_kg: number
+}
+export interface RepCurvePoint {
+  reps: number
+  all: number | null
+  d90: number | null
+  d30: number | null
+}
+export const ZONES = ['<70', '70-80', '80-90', '90+'] as const
+export type Zone = (typeof ZONES)[number]
+export type IntensityWeek = { week_start: string } & Record<Zone, number>
+export interface PrEvent extends SetRef {
+  lift: Lift
+  kind: string
+  value: number
+  previous: number | null
+}
+export interface PrTimeline {
+  events: PrEvent[]
+  days_since: Record<Lift, number | null>
+}
+type LiftTotals = Record<Lift, number | null> & { total: number | null }
+export interface TotalPoint {
+  date: string
+  estimated: LiftTotals
+  actual: LiftTotals
+  bodyweight_kg: number | null
+  dots_estimated: number | null
+  dots_actual: number | null
+}
+export interface WeekVolume {
+  week_start: string
+  sessions: number
+  squat: number
+  bench: number
+  deadlift: number
+  other: number
+  total: number
+}
+export interface BodyweightEntry {
+  date: string
+  kg: number
+}
+export interface Streak {
+  /** Consecutive weeks with at least one session (this week counts once it has one). */
+  current: number
+  best: number
+  this_week_sessions: number
+  this_week_done: boolean
+  weeks: { week_start: string; active: boolean }[]
 }
 
 export class ApiError extends Error {
@@ -297,7 +395,21 @@ export function createApi(server: string, token: string | null) {
     exportProgram: (id: number) => get<ProgramInput & { format: string }>(`/api/programs/${id}/export`),
     enroll: (id: number, week = 1, day = 1) => send<Enrollment>('POST', `/api/programs/${id}/enroll`, { week, day }),
     unenroll: () => send<{ ok: boolean }>('DELETE', '/api/enrollments/active'),
-    nextWorkout: () => get<NextWorkout | null>('/api/workouts/next'),
+    nextWorkout: (dayId?: number) => get<NextWorkout | null>(`/api/workouts/next${dayId != null ? `?day_id=${dayId}` : ''}`),
+    moveEnrollment: (week: number, day: number) => send<Enrollment>('PUT', '/api/enrollments/active', { week, day }),
+    streak: (weeks = 12) => get<Streak>(`/api/streak?weeks=${weeks}`),
+    prs: () => get<Prs>('/api/prs'),
+    estimate: (lift: Lift) => get<LiftEstimate>(`/api/lifts/${lift}/estimate`),
+    liftHistory: (lift: Lift) => get<LiftHistoryPoint[]>(`/api/lifts/${lift}/history`),
+    actualMaxes: (lift: Lift) => get<ActualMax[]>(`/api/lifts/${lift}/actual-maxes`),
+    repCurve: (lift: Lift) => get<RepCurvePoint[]>(`/api/lifts/${lift}/rep-curve`),
+    weekly: (weeks: number) => get<WeekVolume[]>(`/api/volume/weekly?weeks=${weeks}`),
+    intensity: (weeks: number, lift?: Lift) => get<IntensityWeek[]>(`/api/intensity?weeks=${weeks}${lift ? `&lift=${lift}` : ''}`),
+    prTimeline: () => get<PrTimeline>('/api/prs/timeline'),
+    total: () => get<TotalPoint[]>('/api/total'),
+    bodyweight: () => get<BodyweightEntry[]>('/api/bodyweight'),
+    addBodyweight: (date: string, kg: number) => send<BodyweightEntry[]>('POST', '/api/bodyweight', { date, kg }),
+    deleteBodyweight: (date: string) => send<BodyweightEntry[]>('DELETE', `/api/bodyweight/${date}`),
     profile: () => get<Profile>('/api/profile'),
     exercises: () => get<ExerciseName[]>('/api/exercises'),
     sessions: (limit = 30, offset = 0) =>

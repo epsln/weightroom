@@ -216,7 +216,9 @@ def save(conn: sqlite3.Connection, body: ProgramIn, program_id: int | None = Non
 
 def active_enrollment(conn: sqlite3.Connection) -> dict | None:
     row = conn.execute("SELECT * FROM enrollments WHERE active = 1").fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    return {**dict(row), "completed_day_ids": sorted(completed_day_ids(conn, row["id"]))}
 
 
 def list_programs(conn: sqlite3.Connection) -> list[dict]:
@@ -393,26 +395,64 @@ def _current(conn: sqlite3.Connection, e: dict) -> tuple[int, int, int] | None:
     return week, day, day_id
 
 
-def advance(conn: sqlite3.Connection, enrollment_id: int, program_day_id: int | None) -> bool:
-    """Move an active enrollment past the logged day. Does not commit.
+def completed_day_ids(conn: sqlite3.Connection, enrollment_id: int, exclude: str | None = None) -> set[int]:
+    """Program days with at least one logged session in this enrollment."""
+    rows = conn.execute(
+        """SELECT DISTINCT program_day_id FROM sessions
+           WHERE enrollment_id = ? AND program_day_id IS NOT NULL AND id != ?""",
+        (enrollment_id, exclude or ""),
+    ).fetchall()
+    return {r[0] for r in rows}
 
-    Only advances when the workout is for the enrollment's current day, so stale or
-    repeated uploads never skip days.
+
+def _day_order(conn: sqlite3.Connection, program_id: int) -> list[tuple[int, int, int]]:
+    return [tuple(r) for r in conn.execute(
+        "SELECT week_num, day_num, id FROM program_days WHERE program_id = ? ORDER BY week_num, day_num",
+        (program_id,),
+    ).fetchall()]
+
+
+def advance(conn: sqlite3.Connection, enrollment_id: int, program_day_id: int | None,
+            session_id: str | None = None) -> bool:
+    """Record a logged program day on an active enrollment. Does not commit.
+
+    Days can be done in any order. Returns True when this is the first session for that
+    day in the enrollment (so AMRAP rules apply once). The enrollment's current day only
+    moves when the current day itself is logged: it then goes to the next day not done yet,
+    and the enrollment finishes when there is none. Repeated or stale uploads never skip days.
     """
     e = conn.execute("SELECT * FROM enrollments WHERE id = ? AND active = 1", (enrollment_id,)).fetchone()
     if e is None or program_day_id is None:
         return False
-    cur = _current(conn, dict(e))
-    if cur is None or cur[2] != program_day_id:
+    order = _day_order(conn, e["program_id"])
+    if program_day_id not in {d[2] for d in order}:
         return False
-    nxt = next_position(conn, e["program_id"], cur[0], cur[1])
-    if nxt is None:
-        conn.execute("UPDATE enrollments SET active = 0, finished_at = ? WHERE id = ?", (_now(), enrollment_id))
-    else:
-        conn.execute(
-            "UPDATE enrollments SET current_week = ?, current_day = ? WHERE id = ?", (*nxt, enrollment_id)
-        )
+    done_before = completed_day_ids(conn, enrollment_id, exclude=session_id)
+    if program_day_id in done_before:
+        return False
+    cur = _current(conn, dict(e))
+    if cur is not None and cur[2] == program_day_id:
+        done = done_before | {program_day_id}
+        nxt = next((d for d in order if (d[0], d[1]) > (cur[0], cur[1]) and d[2] not in done), None)
+        if nxt is None:
+            conn.execute("UPDATE enrollments SET active = 0, finished_at = ? WHERE id = ?", (_now(), enrollment_id))
+        else:
+            conn.execute(
+                "UPDATE enrollments SET current_week = ?, current_day = ? WHERE id = ?", (nxt[0], nxt[1], enrollment_id)
+            )
     return True
+
+
+def move_enrollment(conn: sqlite3.Connection, week: int, day: int) -> dict:
+    """Set the active enrollment's current day (logged days are kept)."""
+    e = active_enrollment(conn)
+    if e is None:
+        raise ProgramError("No active enrollment", 404)
+    if _day_id(conn, e["program_id"], week, day) is None:
+        raise ProgramError(f"Program has no week {week} day {day}", 422)
+    with conn:
+        conn.execute("UPDATE enrollments SET current_week = ?, current_day = ? WHERE id = ?", (week, day, e["id"]))
+    return active_enrollment(conn)
 
 
 def apply_amrap_tms(conn: sqlite3.Connection, program_day_id: int, logged: dict[str, list[dict]],
@@ -536,15 +576,21 @@ def resolve(conn: sqlite3.Connection, rx: dict, step_kg: float) -> dict:
     }
 
 
-def next_workout(conn: sqlite3.Connection) -> dict | None:
+def next_workout(conn: sqlite3.Connection, day_id: int | None = None) -> dict | None:
+    """The active enrollment's current day, or `day_id` (any day of the active program)."""
     e = active_enrollment(conn)
     if e is None:
         return None
     program = conn.execute("SELECT * FROM programs WHERE id = ?", (e["program_id"],)).fetchone()
-    cur = _current(conn, e)
-    if cur is None:
-        return None
-    day = _days(conn, e["program_id"], cur[2])[0]
+    if day_id is None:
+        cur = _current(conn, e)
+        if cur is None:
+            return None
+        day_id = cur[2]
+    days = _days(conn, e["program_id"], day_id)
+    if not days:
+        raise ProgramError("That day is not part of the active program", 404)
+    day = days[0]
     step = plate_step(conn)
     return {
         "enrollment_id": e["id"],
@@ -554,6 +600,9 @@ def next_workout(conn: sqlite3.Connection) -> dict | None:
         "program_day_id": day["id"],
         "week_num": day["week_num"],
         "day_num": day["day_num"],
+        "current_week": e["current_week"],
+        "current_day": e["current_day"],
+        "completed": day["id"] in e["completed_day_ids"],
         "title": day["title"] or f"Week {day['week_num']} · Day {day['day_num']}",
         "plate_step_kg": step,
         "exercises": [resolve(conn, rx, step) for rx in day["prescriptions"]],
