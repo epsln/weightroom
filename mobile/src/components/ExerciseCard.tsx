@@ -72,6 +72,7 @@ export function ExerciseCard({ ex, units, workoutId, index, count }: { ex: Draft
   }
 
   const hint = (i: number) => prev?.sets[Math.min(i, prev.sets.length - 1)]
+  const hasTargets = ex.sets.some((x) => x.targetReps != null || x.targetWeightKg != null)
 
   return (
     <Card>
@@ -81,6 +82,7 @@ export function ExerciseCard({ ex, units, workoutId, index, count }: { ex: Draft
           <Text style={{ color: colors.accent, fontSize: 22 }}>⋯</Text>
         </Pressable>
       </View>
+      {ex.targetNote && <T small style={{ color: colors.accent }}>{ex.targetNote}</T>}
       {prev && (
         <T small muted>
           Last ({fmtDate(prev.date)}):{' '}
@@ -89,13 +91,14 @@ export function ExerciseCard({ ex, units, workoutId, index, count }: { ex: Draft
       )}
       <View style={[styles.row, s.head]}>
         <Text style={[s.headText, s.colIdx]}>Set</Text>
+        {hasTargets && <Text style={[s.headText, s.colTarget]}>Target</Text>}
         <Text style={[s.headText, s.colNum]}>{units}</Text>
         <Text style={[s.headText, s.colNum]}>Reps</Text>
         <Text style={[s.headText, s.colEffort]}>{ex.effort.toUpperCase()}</Text>
         <View style={s.colCheck} />
       </View>
       {ex.sets.map((set, i) => (
-        <SetRow key={set.key} ex={ex} set={set} index={i} units={units} hint={hint(i)} />
+        <SetRow key={set.key} ex={ex} set={set} index={i} units={units} hint={hint(i)} showTarget={hasTargets} />
       ))}
       <Pressable
         onPress={() => updateExercise(ex.key, (e) => ({ ...e, sets: [...e.sets, emptySet(e.sets.at(-1))] }))}
@@ -107,10 +110,18 @@ export function ExerciseCard({ ex, units, workoutId, index, count }: { ex: Draft
   )
 }
 
-function SetRow({ ex, set, index, units, hint }: { ex: DraftExercise; set: DraftSet; index: number; units: Units; hint?: PreviousPerformance['sets'][number] }) {
+/** Lowest rep count of a target like "8-12" or "5+". */
+function targetRepCount(t: string | null | undefined): string {
+  const m = t?.match(/^\d+/)
+  return m ? m[0] : ''
+}
+
+function SetRow({ ex, set, index, units, hint, showTarget }: { ex: DraftExercise; set: DraftSet; index: number; units: Units; hint?: PreviousPerformance['sets'][number]; showTarget: boolean }) {
   const upd = (patch: Partial<DraftSet>) => updateSet(ex.key, set.key, (x) => ({ ...x, ...patch }))
-  const hintWeight = hint ? fmtWeight(hint.weight_kg, units) : ''
-  const hintReps = hint ? String(hint.reps) : ''
+  // Program targets win over last session's numbers as placeholders.
+  const hintWeight = set.targetWeightKg != null ? fmtWeight(set.targetWeightKg, units) : hint ? fmtWeight(hint.weight_kg, units) : ''
+  const hintReps = targetRepCount(set.targetReps) || (hint ? String(hint.reps) : '')
+  const targetLabel = `${set.targetWeightKg != null ? `${fmtWeight(set.targetWeightKg, units)}×` : ''}${set.targetReps ?? ''}`
   const effortKey = ex.effort
 
   const toggle = () => {
@@ -144,6 +155,11 @@ function SetRow({ ex, set, index, units, hint }: { ex: DraftExercise; set: Draft
         <Text style={s.idx}>{index + 1}</Text>
         {set.type !== 'working' && <Text style={s.tag}>{TYPE_LABEL[set.type]}</Text>}
       </Pressable>
+      {showTarget && (
+        <Text style={[s.colTarget, s.target]} numberOfLines={1} adjustsFontSizeToFit>
+          {targetLabel || '–'}
+        </Text>
+      )}
       <TextInput
         style={[styles.input, s.cell, s.colNum]}
         value={set.weight}
@@ -190,6 +206,8 @@ const s = StyleSheet.create({
   colIdx: { width: 44, alignItems: 'center' },
   colNum: { flex: 1 },
   colEffort: { width: 56 },
+  colTarget: { width: 64 },
+  target: { color: colors.accent, fontSize: 13, textAlign: 'center' },
   colCheck: { width: 44, height: 40 },
   cell: { textAlign: 'center', paddingVertical: 8, paddingHorizontal: 4 },
   setRow: { borderRadius: 10, padding: 4 },

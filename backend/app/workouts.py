@@ -10,7 +10,9 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
+from . import exercises, programs
 from .normalize import brzycki, lift_for
+from .profile import plate_step
 
 SOURCE = "companion"
 ID_PREFIX = "wr-"
@@ -40,6 +42,8 @@ def save(conn: sqlite3.Connection, workout: dict) -> None:
         "source": SOURCE,
         "duration_sec": workout.get("duration_sec"),
         "notes": workout.get("notes"),
+        "enrollment_id": workout.get("enrollment_id"),
+        "program_day_id": workout.get("program_day_id"),
     }
     sets = []
     for ex_idx, ex in enumerate(workout.get("exercises") or []):
@@ -61,6 +65,8 @@ def save(conn: sqlite3.Connection, workout: dict) -> None:
                 "rir": s.get("rir"),
                 "set_type": s.get("set_type") or "working",
                 "notes": s.get("notes"),
+                "target_reps": s.get("target_reps"),
+                "target_weight_kg": s.get("target_weight_kg"),
             })
     with conn:
         existing = conn.execute("SELECT source FROM sessions WHERE id = ?", (workout["id"],)).fetchone()
@@ -70,6 +76,18 @@ def save(conn: sqlite3.Connection, workout: dict) -> None:
         conn.execute("DELETE FROM sessions WHERE id = ?", (workout["id"],))
         _insert(conn, "sessions", [session])
         _insert(conn, "sets", sets)
+        exercises.ensure(conn, {s["exercise"] for s in sets})
+        # Only the first upload advances the program: retries and edits must not skip days.
+        # The AMRAP sets of that day then move training maxes (option A), once.
+        if (
+            existing is None
+            and session["enrollment_id"] is not None
+            and programs.advance(conn, session["enrollment_id"], session["program_day_id"])
+        ):
+            logged: dict[str, list[dict]] = {}
+            for ex in workout.get("exercises") or []:
+                logged.setdefault(ex["name"].strip().lower(), []).extend(ex.get("sets") or [])
+            programs.apply_amrap_tms(conn, session["program_day_id"], logged, plate_step(conn))
 
 
 def delete(conn: sqlite3.Connection, session_id: str) -> bool:

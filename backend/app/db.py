@@ -164,10 +164,18 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("sets", "target_reps", "TEXT NULL"),
     ("sets", "target_weight_kg", "REAL NULL"),
     ("sets", "notes", "TEXT NULL"),
+    ("profile", "plate_step_kg", "REAL NOT NULL DEFAULT 2.5"),
+    # Optional per-set prescriptions (ramps, pyramids, 5/3/1...): JSON list of SetIn.
+    ("program_prescriptions", "sets_json", "TEXT NULL"),
+    ("program_prescriptions", "double_trigger", "TEXT NULL"),
+    ("program_prescriptions", "amrap_rule_json", "TEXT NULL"),
 )
 
 POST_MIGRATION = """
 CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
+CREATE INDEX IF NOT EXISTS idx_sets_exercise ON sets(exercise COLLATE NOCASE);
+-- At most one active enrollment.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enrollments_active ON enrollments(active) WHERE active = 1;
 """
 
 

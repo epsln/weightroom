@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto'
-import type { SetType, Units, WorkoutUpload } from './api'
+import type { NextWorkout, SetType, Units, WorkoutUpload } from './api'
 import { localIso, parseNum, toKg } from './format'
 import { persistedStore } from './store'
 
@@ -12,6 +12,9 @@ export interface DraftSet {
   rir: string
   type: SetType
   done: boolean
+  /** Program targets: reps as text ("5", "8-12", "5+"), weight in kg. */
+  targetReps?: string | null
+  targetWeightKg?: number | null
 }
 
 export interface DraftExercise {
@@ -21,6 +24,8 @@ export interface DraftExercise {
   /** Which effort column the exercise shows. */
   effort: 'rpe' | 'rir'
   sets: DraftSet[]
+  /** Program prescription summary, e.g. "RPE 8" or "+2.5 kg: all sets hit 5 reps". */
+  targetNote?: string | null
 }
 
 export interface Draft {
@@ -30,12 +35,19 @@ export interface Draft {
   title: string
   notes: string
   exercises: DraftExercise[]
+  /** Set when the workout follows a program day. */
+  program?: string | null
+  enrollmentId?: number | null
+  programDayId?: number | null
 }
 
 export const DEFAULT_REST_SEC = 180
 
 /** The in-progress workout survives app restarts. */
 export const draftStore = persistedStore<Draft | null>('weightroom.draft', null)
+
+/** Last fetched program day, so "Today" works offline. Cleared when a program workout is finished. */
+export const nextStore = persistedStore<NextWorkout | null>('weightroom.next', null)
 
 export const newKey = () => randomUUID()
 
@@ -60,6 +72,32 @@ export function emptySet(from?: DraftSet): DraftSet {
     rir: '',
     type: from?.type ?? 'working',
     done: false,
+    targetReps: from?.targetReps,
+    targetWeightKg: from?.targetWeightKg,
+  }
+}
+
+/** A draft pre-filled with the program day's targets (shown as placeholders). */
+export function newDraftFromNext(next: NextWorkout, units: Units): Draft {
+  return {
+    ...newDraft(units),
+    title: `${next.title}`,
+    program: next.program,
+    enrollmentId: next.enrollment_id,
+    programDayId: next.program_day_id,
+    exercises: next.exercises.map((e) => ({
+      key: newKey(),
+      name: e.exercise,
+      restSec: e.rest_sec ?? DEFAULT_REST_SEC,
+      effort: e.progression_type === 'rir' ? 'rir' : 'rpe',
+      targetNote: e.reason,
+      sets: e.sets.map((t) => ({
+        ...emptySet(),
+        type: t.set_type,
+        targetReps: t.target_reps,
+        targetWeightKg: t.target_weight_kg,
+      })),
+    })),
   }
 }
 
@@ -88,6 +126,9 @@ export function toUpload(d: Draft, finishedAt: Date): WorkoutUpload {
   return {
     finished_at: localIso(finishedAt),
     title: d.title.trim() || null,
+    program: d.program ?? null,
+    enrollment_id: d.enrollmentId ?? null,
+    program_day_id: d.programDayId ?? null,
     notes: d.notes.trim() || null,
     duration_sec: Math.max(0, Math.round((finishedAt.getTime() - d.startedAt) / 1000)),
     exercises: d.exercises
@@ -99,6 +140,8 @@ export function toUpload(d: Draft, finishedAt: Date): WorkoutUpload {
           rpe: clampOpt(s.rpe, 1, 10),
           rir: clampOpt(s.rir, 0, 10),
           set_type: s.type,
+          target_reps: s.targetReps ?? null,
+          target_weight_kg: s.targetWeightKg ?? null,
         })),
       }))
       .filter((e) => e.name && e.sets.length > 0),

@@ -13,7 +13,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import access, normalize, profile, stats, workouts
+from . import access, exercises, normalize, profile, programs, stats, workouts
 from .auth import BoostcampAuthError, TokenManager, verify_credentials
 from .boostcamp import run_sync
 from .config import LIFTS, Settings
@@ -44,6 +44,7 @@ class ProfileIn(BaseModel):
     training_start: Day | None = None
     sync_interval_hours: int | None = Field(None, ge=1, le=168)
     lift_map: dict[Lift, list[str]] | None = None
+    plate_step_kg: float | None = Field(None, gt=0, le=50)
     bodyweight: BodyweightIn | None = None
     complete: bool = False
 
@@ -69,6 +70,9 @@ class WorkoutSetIn(BaseModel):
     # Warm-ups are not logged.
     set_type: Literal["working", "amrap", "dropset"] = "working"
     notes: str | None = Field(None, max_length=500)
+    # Program targets the set was logged against, e.g. "5", "8-12" or "5+".
+    target_reps: str | None = Field(None, max_length=20)
+    target_weight_kg: float | None = Field(None, ge=0, le=1000)
 
 
 class WorkoutExerciseIn(BaseModel):
@@ -83,6 +87,34 @@ class WorkoutIn(BaseModel):
     notes: str | None = Field(None, max_length=2000)
     duration_sec: int | None = Field(None, ge=0, le=86400)
     exercises: list[WorkoutExerciseIn] = Field(min_length=1, max_length=50)
+    enrollment_id: int | None = None
+    program_day_id: int | None = None
+
+
+class ExerciseIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    lift: Lift | None = None
+    equipment: str | None = Field(None, max_length=60)
+    notes: str | None = Field(None, max_length=500)
+
+
+class ExercisePatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    lift: Lift | None = None
+    equipment: str | None = Field(None, max_length=60)
+    notes: str | None = Field(None, max_length=500)
+
+
+class TrainingMaxIn(BaseModel):
+    weight_kg: float | None = Field(None, gt=0, le=1000)
+    # Take the current 1RM estimate instead (times `pct`, rounded to the plate step).
+    from_estimate: bool = False
+    pct: float = Field(1.0, gt=0, le=1.2)
+
+
+class EnrollIn(BaseModel):
+    week: int = Field(1, ge=1)
+    day: int = Field(1, ge=1)
 
 
 WORKOUT_ID = r"^wr-[A-Za-z0-9-]{8,64}$"
@@ -97,6 +129,7 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
     settings = settings or Settings.from_env()
     conn = connect(settings.database_path)
     init_schema(conn)
+    exercises.seed(conn)
     cipher = load_cipher(settings)
     refresh, api_key, _source = profile.credentials(conn, settings, cipher)
 
@@ -242,6 +275,10 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
             raise HTTPException(404, "Workout not found")
         return {"ok": True}
 
+    @app.get("/api/workouts/next")
+    async def get_next_workout():
+        return programs.next_workout(conn)
+
     @app.get("/api/workouts/previous")
     async def get_previous(exercise: str = Query(min_length=1, max_length=120),
                            exclude: str | None = None):
@@ -340,6 +377,128 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
     @app.get("/api/exercises")
     async def get_exercises():
         return stats.exercise_names(conn)
+
+    # --- exercise library and training maxes -------------------------------------------
+
+    def exercise_error(exc: exercises.ExerciseError | programs.ProgramError) -> HTTPException:
+        return HTTPException(exc.status, str(exc))
+
+    @app.get("/api/exercises/library")
+    async def get_library():
+        return exercises.list_all(conn)
+
+    @app.post("/api/exercises/library", status_code=201)
+    async def post_library(body: ExerciseIn):
+        try:
+            ex, changed = exercises.create(conn, body.model_dump())
+        except exercises.ExerciseError as exc:
+            raise exercise_error(exc) from exc
+        if changed:
+            normalize.rebuild(conn)
+        return ex
+
+    @app.put("/api/exercises/library/{exercise_id}")
+    async def put_library(exercise_id: int, body: ExercisePatch):
+        try:
+            _ex, changed = exercises.update(conn, exercise_id, body.model_dump(exclude_unset=True))
+        except exercises.ExerciseError as exc:
+            raise exercise_error(exc) from exc
+        if changed:
+            normalize.rebuild(conn)
+        return exercises.get(conn, exercise_id)
+
+    @app.delete("/api/exercises/library/{exercise_id}")
+    async def delete_library(exercise_id: int):
+        try:
+            exercises.delete(conn, exercise_id)
+        except exercises.ExerciseError as exc:
+            raise exercise_error(exc) from exc
+        return {"ok": True}
+
+    @app.get("/api/training-maxes")
+    async def get_training_maxes():
+        return exercises.list_training_maxes(conn)
+
+    @app.put("/api/training-maxes/{exercise_id}")
+    async def put_training_max(exercise_id: int, body: TrainingMaxIn):
+        try:
+            return exercises.set_training_max(
+                conn, exercise_id, body.weight_kg, body.from_estimate, body.pct, profile.plate_step(conn)
+            )
+        except exercises.ExerciseError as exc:
+            raise exercise_error(exc) from exc
+
+    @app.delete("/api/training-maxes/{exercise_id}")
+    async def delete_training_max(exercise_id: int):
+        if not exercises.delete_training_max(conn, exercise_id):
+            raise HTTPException(404, "No training max for that exercise")
+        return {"ok": True}
+
+    # --- programs ------------------------------------------------------------------------
+
+    def program_or_404(program_id: int) -> dict:
+        p = programs.get(conn, program_id)
+        if p is None:
+            raise HTTPException(404, "Program not found")
+        return p
+
+    @app.get("/api/programs")
+    async def get_programs():
+        return programs.list_programs(conn)
+
+    @app.post("/api/programs", status_code=201)
+    async def post_program(body: programs.ProgramIn):
+        try:
+            return program_or_404(programs.save(conn, body))
+        except programs.ProgramError as exc:
+            raise exercise_error(exc) from exc
+
+    # Import takes the export format; unknown keys like "format" are ignored.
+    @app.post("/api/programs/import", status_code=201)
+    async def import_program(body: programs.ProgramIn):
+        return await post_program(body)
+
+    @app.get("/api/programs/{program_id}")
+    async def get_program(program_id: int):
+        return program_or_404(program_id)
+
+    @app.put("/api/programs/{program_id}")
+    async def put_program(program_id: int, body: programs.ProgramIn):
+        try:
+            return program_or_404(programs.save(conn, body, program_id))
+        except programs.ProgramError as exc:
+            raise exercise_error(exc) from exc
+
+    @app.delete("/api/programs/{program_id}")
+    async def delete_program(program_id: int):
+        if not programs.delete(conn, program_id):
+            raise HTTPException(404, "Program not found")
+        return {"ok": True}
+
+    @app.get("/api/programs/{program_id}/export")
+    async def export_program(program_id: int):
+        out = programs.export(conn, program_id)
+        if out is None:
+            raise HTTPException(404, "Program not found")
+        return out
+
+    @app.post("/api/programs/{program_id}/enroll")
+    async def enroll_program(program_id: int, body: EnrollIn | None = None):
+        body = body or EnrollIn()
+        try:
+            return programs.enroll(conn, program_id, body.week, body.day)
+        except programs.ProgramError as exc:
+            raise exercise_error(exc) from exc
+
+    @app.get("/api/enrollments/active")
+    async def get_active_enrollment():
+        return programs.active_enrollment(conn)
+
+    @app.delete("/api/enrollments/active")
+    async def delete_active_enrollment():
+        if not programs.unenroll(conn):
+            raise HTTPException(404, "No active enrollment")
+        return {"ok": True}
 
     @app.put("/api/boostcamp/credentials")
     async def put_credentials(body: CredentialsIn):

@@ -121,6 +121,9 @@ def rebuild(conn: sqlite3.Connection) -> int:
         _insert(conn, "sessions", sessions)
         _insert(conn, "sets", sets)
         _remap_lifts(conn, mapping)
+    from .exercises import seed
+
+    seed(conn)
     return len(sessions)
 
 

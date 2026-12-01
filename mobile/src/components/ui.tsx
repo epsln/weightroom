@@ -75,7 +75,23 @@ export function T({ children, style, muted, small }: { children: ReactNode; styl
   return <Text style={[styles.text, muted && { color: colors.muted }, small && { fontSize: 13 }, style]}>{children}</Text>
 }
 
+export function Chip({ label, active, onPress }: { label: string; active?: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && { opacity: 0.7 }]}
+    >
+      <Text style={{ color: active ? '#0b0d12' : colors.text, fontSize: 13, fontWeight: '600' }}>{label}</Text>
+    </Pressable>
+  )
+}
+
 export const styles = StyleSheet.create({
+  chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6 },
+  chipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 16, gap: 14 },
   text: { color: colors.text, fontSize: 15 },

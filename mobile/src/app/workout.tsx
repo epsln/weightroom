@@ -7,7 +7,7 @@ import { fmtDuration } from '@/lib/format'
 import { enqueue, flush } from '@/lib/queue'
 import { useStore, useStoreLoaded } from '@/lib/store'
 import { stopRest } from '@/lib/timer'
-import { doneCount, draftStore, toUpload } from '@/lib/workout'
+import { doneCount, draftStore, nextStore, toUpload } from '@/lib/workout'
 import { ExerciseCard } from '@/components/ExerciseCard'
 import { RestBar } from '@/components/RestBar'
 import { Button, Field, T, colors, styles } from '@/components/ui'
@@ -49,6 +49,8 @@ export default function Workout() {
           // Queue first so the workout is safe on disk before the draft is cleared.
           enqueue(draft.id, toUpload(draft, new Date()))
           draftStore.set(null)
+          // The server advances the program on upload; don't offer the same day again meanwhile.
+          if (draft.enrollmentId != null) nextStore.set(null)
           void stopRest()
           void flush(api)
         },

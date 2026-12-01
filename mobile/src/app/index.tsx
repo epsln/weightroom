@@ -4,9 +4,10 @@ import { Alert, AppState, FlatList, Pressable, RefreshControl, View } from 'reac
 import type { SessionSummary } from '@/lib/api'
 import { useApi, useAuth } from '@/lib/auth'
 import { fmtDate } from '@/lib/format'
+import { summarizeSets } from '@/lib/programs'
 import { discard, flush, queueStore } from '@/lib/queue'
 import { useStore } from '@/lib/store'
-import { doneCount, draftStore, newDraft } from '@/lib/workout'
+import { doneCount, draftStore, newDraft, newDraftFromNext, nextStore } from '@/lib/workout'
 import { Button, Card, T, colors, styles } from '@/components/ui'
 
 export default function Home() {
@@ -15,6 +16,7 @@ export default function Home() {
   const router = useRouter()
   const draft = useStore(draftStore)
   const queue = useStore(queueStore)
+  const next = useStore(nextStore)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<string>()
@@ -25,8 +27,9 @@ export default function Home() {
     setErr(undefined)
     try {
       await flush(api)
-      const [page, profile] = await Promise.all([api.sessions(30), api.profile()])
+      const [page, profile, nextDay] = await Promise.all([api.sessions(30), api.profile(), api.nextWorkout()])
       setSessions(page.items)
+      nextStore.set(nextDay)
       if (profile.units !== units) setUnits(profile.units)
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
@@ -51,6 +54,20 @@ export default function Home() {
     router.push('/workout')
   }
 
+  const startToday = () => {
+    if (!next) return
+    const go = () => {
+      draftStore.set(newDraftFromNext(next, session?.units ?? 'kg'))
+      router.push('/workout')
+    }
+    if (!draft) return go()
+    if (draft.programDayId === next.program_day_id) return router.push('/workout')
+    Alert.alert('Workout in progress', 'Discard it and start today\'s program day?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Discard and start', style: 'destructive', onPress: go },
+    ])
+  }
+
   const confirmSignOut = () =>
     Alert.alert('Sign out?', queue.length ? `${queue.length} workout(s) not uploaded yet will stay on this phone.` : undefined, [
       { text: 'Cancel', style: 'cancel' },
@@ -66,8 +83,26 @@ export default function Home() {
       refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={colors.text} />}
       ListHeaderComponent={
         <View style={{ gap: 14 }}>
+          {next && (
+            <Card>
+              <T small muted>
+                Today · {next.program} · Week {next.week_num}/{next.weeks_count}
+              </T>
+              <T style={styles.h2}>{next.title}</T>
+              {next.exercises.map((e) => (
+                <T key={e.id} small>
+                  {e.exercise}: {summarizeSets(e.sets, units ?? 'kg')}
+                </T>
+              ))}
+              <Button
+                title={draft?.programDayId === next.program_day_id ? 'Resume today\'s workout' : 'Start today\'s workout'}
+                onPress={startToday}
+              />
+            </Card>
+          )}
           <Button
-            title={draft ? `Resume workout · ${doneCount(draft)} sets` : 'Start workout'}
+            variant={next ? 'ghost' : 'primary'}
+            title={draft ? `Resume workout · ${doneCount(draft)} sets` : next ? 'Start empty workout' : 'Start workout'}
             onPress={start}
           />
           {queue.length > 0 && (
@@ -96,6 +131,10 @@ export default function Home() {
               <Button variant="ghost" title="Retry now" onPress={() => void flush(api, { retryFailed: true }).then(refresh)} />
             </Card>
           )}
+          <View style={styles.row}>
+            <Button variant="ghost" title="Programs" style={{ flex: 1 }} onPress={() => router.push('/programs')} />
+            <Button variant="ghost" title="Training maxes" style={{ flex: 1 }} onPress={() => router.push('/training-maxes')} />
+          </View>
           {err && <T style={styles.error}>{err}</T>}
           <T style={styles.h2}>Recent sessions</T>
         </View>

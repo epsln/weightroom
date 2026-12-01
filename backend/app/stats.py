@@ -123,7 +123,8 @@ def session_detail(conn: sqlite3.Connection, session_id: str) -> dict | None:
         )
         g["sets"].append(
             {k: s[k] for k in ("set_idx", "weight_kg", "reps", "volume_kg", "e1rm_kg",
-                               "rpe", "rir", "set_type", "notes")}
+                               "rpe", "rir", "set_type", "notes",
+                               "target_reps", "target_weight_kg")}
         )
         g["volume_kg"] = round(g["volume_kg"] + s["volume_kg"], 2)
         if s["e1rm_kg"] is not None and (g["best_e1rm_kg"] is None or s["e1rm_kg"] > g["best_e1rm_kg"]):

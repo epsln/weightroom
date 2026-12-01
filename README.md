@@ -110,6 +110,7 @@ docker pull ghcr.io/epsln/weightroom:develop  # tip of develop
 - **Sign in** with the server's HTTPS address and `WEIGHTROOM_PASSWORD`. The app stores its token in the device keychain (`expo-secure-store`) and appears under **Settings → Devices**.
 - **Workout runner**: add exercises (from your history, or new names), check off sets with weight, reps and RPE or RIR, and mark AMRAP / drop sets (tap the set number; long-press to delete). The last session's sets are shown and used as placeholders. Warm-ups aren't logged.
 - **Rest timer** starts when a set is checked off, per-exercise duration, with a local notification when the app is in the background.
+- **Programs**: build programs on the phone (weeks → days → exercises with RPE, RIR, % of training max, linear or double progression; or set by set for ramps, pyramids, 5/3/1 waves and drop sets, with one-tap presets), import/share them as JSON, and start one. The home screen then shows **Today** with target weights and reps, which pre-fill the workout. Logging it moves the program to the next day.
 - **Offline**: the workout in progress is saved on the phone. Finished workouts go to an upload queue that retries on launch, when the app returns to the foreground, and on pull-to-refresh. Each workout has an id generated on the phone, so retries never create duplicates.
 
 ```sh
@@ -199,3 +200,9 @@ Schema changes are applied on startup (`db.migrate`): new tables are created and
 | `PUT /api/workouts/{wr-id}` | create or replace a workout logged in the mobile app (idempotent) |
 | `DELETE /api/workouts/{wr-id}` | delete a mobile-app workout (Boostcamp sessions can't be deleted) |
 | `GET /api/workouts/previous?exercise&exclude` | sets from the latest session containing an exercise |
+| `GET /api/workouts/next` | current program day with resolved targets, or `null` |
+| `GET/POST /api/exercises/library`, `PUT/DELETE /api/exercises/library/{id}` | exercise library |
+| `GET /api/training-maxes`, `PUT/DELETE /api/training-maxes/{exercise_id}` | training maxes (`{weight_kg}` or `{from_estimate, pct}`) |
+| `GET/POST /api/programs`, `GET/PUT/DELETE /api/programs/{id}` | programs: weeks → days → prescriptions |
+| `GET /api/programs/{id}/export`, `POST /api/programs/import` | portable program JSON |
+| `POST /api/programs/{id}/enroll`, `GET/DELETE /api/enrollments/active` | start / inspect / stop the (single) active program |

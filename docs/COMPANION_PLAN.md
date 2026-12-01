@@ -44,21 +44,29 @@ Mobile (`mobile/src`):
 - Screens: `sign-in`, `index` (start/resume, upload queue, recent sessions), `workout` (runner), `exercise-picker`, `session/[id]`.
 - `plugins/withUserCertificates.js`: Android trusts user CAs (needed for Caddy's internal CA). Release builds are HTTPS-only; debug builds allow HTTP.
 
-## Phase 3 – Programs and progressions (next)
+## Phase 3 – Programs and progressions (done)
 
-The tables exist already; nothing uses them yet.
+Backend:
+- `exercises.py`: library seeded at startup and after every `normalize.rebuild()` from history names and the lift mapping; `workouts.save` adds new names. `exercises.lift` mirrors `profile.lift_map` (setting a lift through the library edits the mapping and rebuilds). Exercises with logged sets can't be renamed or deleted; ones used by a program can't be deleted. Training maxes: manual, or `from_estimate` × `pct`, rounded to `profile.plate_step_kg` (default 2.5).
+- `progression.py`: pure math. `pct_1rm` = TM × pct; `rpe`/`rir` invert Brzycki on reps + RIR (RIR = 10 − RPE) using the exercise's rolling e1RM (lift estimate for mapped lifts, else that exercise's sets, else the TM); `linear`/`double` look at the previous session's non-drop sets at the working load.
+- `programs.py`: `ProgramIn` validation (progression fields, rep ranges), full-replace CRUD, export (`format: weightroom.program/v1`, exercise names) and import (missing exercises are created). Training maxes for `pct_1rm` are checked when **enrolling** (422 listing the exercises), not when saving, so imported programs can be saved first.
+- Enrollment: a partial unique index enforces one active enrollment; enrolling ends the previous one. `GET /api/workouts/next` resolves the current day. A workout advances the enrollment only on its **first** upload and only if `program_day_id` is the current day, so retries, edits and stale queued uploads never skip days. The last day finishes the enrollment.
+- Sets store `target_reps` (text, e.g. `5`, `8-12`, `5+`) and `target_weight_kg`.
 
-1. **Exercise library:** seed `exercises` from distinct `sets.exercise` values plus `config.LIFT_MAP`, and keep it in sync when workouts are saved. Add CRUD at `/api/exercises/library` (keep the existing `GET /api/exercises` working for the dashboard's lift mapping).
-2. **Training maxes:** `GET/PUT /api/training-maxes`. A TM can be set by hand or taken from `stats.lift_estimate()`. Add a configurable rounding step (profile field such as `plate_step_kg`, default 2.5).
-3. **Programs CRUD:** `/api/programs` with nested weeks → days → prescriptions. Validate that each `progression_type` has its fields (`rpe` → `target_rpe`, `rir` → `target_rir`, `pct_1rm` → `target_pct_1rm` and a TM, `linear`/`double` → `increment_kg` and a rep range). Add JSON import/export.
-4. **Enrollment:** `POST /api/programs/{id}/enroll`, at most one active enrollment. `GET /api/workouts/next` returns the next day with resolved targets:
-   - `pct_1rm`: TM × pct, rounded to the plate step.
-   - `rpe`/`rir`: suggested load from the e1RM (Brzycki via an RPE table, or reps + RIR), plus the last load used.
-   - `linear`: last load + increment if every set hit the target reps, otherwise repeat the load.
-   - `double`: increase the load when all sets reach `rep_max`; otherwise keep the load and aim for more reps.
-5. **Logging against a program:** extend `WorkoutIn` with optional `enrollment_id`, `program_day_id` and per-set `target_reps`/`target_weight_kg`. On save, advance `current_day`/`current_week`, and finish the enrollment at the end.
-6. **Mobile:** a "Today" card on the home screen from `/api/workouts/next`. Starting it pre-fills the draft with targets (placeholders plus a target column). Add a program list, enrollment, and a simple program builder.
-7. **Tests:** progression math (pure functions), enrollment advance, validation.
+Mobile:
+- Home: "Today" card (cached in `nextStore` for offline use, cleared when a program workout is finished), plus Programs and Training maxes buttons.
+- `newDraftFromNext()` pre-fills sets; `ExerciseCard` shows a Target column and the progression note; targets are the placeholders (falling back to last session).
+- Screens: `programs/index` (list, import pasted JSON), `programs/[id]` (detail, start/stop, share JSON, delete), `programs/edit` (builder, also for editing; "copy week"), `training-maxes` (TMs and plate step).
+- **Set-by-set prescriptions** (ramps, pyramids, 5/3/1 waves, top set + back-offs, drop sets): `PrescriptionIn.sets` is a list of `SetIn` (`rep_min`, `rep_max`, `set_type` working/amrap/dropset, `progression_type` pct_1rm/rpe/rir and its target). Stored as JSON in `program_prescriptions.sets_json`; the summary columns (`sets_count`, `rep_min`, `rep_max`, `progression_type`) are derived from it. `programs.set_specs()` turns any prescription into one spec per set; `GET /api/workouts/next` returns `exercises[].sets[]` with per-set `target_weight_kg`/`target_reps`/`set_type` (top-level `target_*` = first set). The TM check on enroll looks at every set.
+- Builder (`programs/edit.tsx`): week and day tabs (copy week, duplicate day), exercise picker modal, per-exercise "Straight sets" / "Set by set" toggle, set table (tap the number for AMRAP/drop, tap the load for %/RPE/RIR), "+ Drop set", and presets (`lib/programs.ts` `PRESETS`) applied as % of TM or RPE.
+- **Double progression triggers** (`double_trigger`): `all` (every set reaches `rep_max`), `first` (first set at the working load does), `total` (reps over the sets ≥ sets × `rep_max`). The reason shows last session's reps.
+- **AMRAP rules** (`amrap_rule: {mode, tiers: [{min_reps, increment_kg}]}`, stored in `amrap_rule_json`; highest tier with `min_reps ≤ reps` wins; negative increments allowed; default nSuns 0/+0, 2/+2.5, 4/+5, 6/+7.5 kg). The **first** AMRAP set counts (nSuns' 1+, not the closing 5+/8+).
+  - `tm` (option A): needs an AMRAP set and % of TM loads. Applied in `workouts.save` via `programs.apply_amrap_tms()` only when the upload advanced the enrollment, so retries/edits/stale uploads never change the TM twice.
+  - `load` (option B): straight sets, `linear`, last set AMRAP. Next load = last working load + tier (`progression.amrap_load`); `increment_kg` is optional.
+  - Straight sets marked AMRAP now make only the **last** set AMRAP in `set_specs()`.
+- Builder: double trigger chips, an "AMRAP progression" section (Off / Update TM / Increase load, only valid modes shown) with an editable tier table, nSuns presets (T1 1+, T1 bench 8+, T2) and "5/3/1+ (AMRAP updates TM)".
+- Exercise pickers: token search (`lib/search.ts`, "bench barbell" finds "Bench Press (Barbell)"), matches ranked, the program picker caches the library and falls back to `GET /api/exercises` on servers without the library endpoint; "Create new exercise" is listed after the matches.
+- Not done yet: choosing a start week/day in the UI (the API accepts `{week, day}`), on-device testing, showing TM changes after a workout in the app.
 
 ## Phase 4 – Dashboard
 

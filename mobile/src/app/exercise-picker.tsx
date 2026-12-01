@@ -4,6 +4,7 @@ import { FlatList, Pressable, View } from 'react-native'
 import type { ExerciseName } from '@/lib/api'
 import { useApi } from '@/lib/auth'
 import { persistedStore, useStore } from '@/lib/store'
+import { matchScore, norm } from '@/lib/search'
 import { addExercise } from '@/lib/workout'
 import { Card, Field, T, styles } from '@/components/ui'
 
@@ -21,8 +22,18 @@ export default function ExercisePicker() {
   }, [api])
 
   const query = q.trim().toLowerCase()
-  const list = useMemo(() => (query ? known.filter((e) => e.exercise.toLowerCase().includes(query)) : known), [known, query])
-  const exact = known.some((e) => e.exercise.toLowerCase() === query)
+  const list = useMemo(
+    () =>
+      known
+        .flatMap((e) => {
+          const s = matchScore(e.exercise, query)
+          return s == null ? [] : [{ e, s }]
+        })
+        .sort((a, b) => a.s - b.s)
+        .map((x) => x.e),
+    [known, query],
+  )
+  const exact = known.some((e) => norm(e.exercise) === norm(query))
 
   const pick = (name: string) => {
     addExercise(name.trim())
