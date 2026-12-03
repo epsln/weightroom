@@ -7,7 +7,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- python runtime ---------------------------------------------------------
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
