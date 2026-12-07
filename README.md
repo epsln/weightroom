@@ -113,12 +113,43 @@ docker pull ghcr.io/epsln/weightroom:develop  # tip of develop
 - **Programs**: build programs on the phone (weeks → days → exercises with RPE, RIR, % of training max, linear or double progression; or set by set for ramps, pyramids, 5/3/1 waves and drop sets, with one-tap presets), import/share them as JSON, and start one. The home screen then shows **Today** with target weights and reps, which pre-fill the workout. Logging it moves the program to the next day.
 - **Offline**: everything works offline, including program progression and AMRAP training-max updates. With a server connected, finished workouts also go to an upload queue that retries on launch and when the app returns to the foreground. Each workout has an id generated on the phone, so retries never create duplicates.
 
+### Develop
+
 ```sh
 cd mobile
 npm install
-npx expo start            # dev server
-npx expo run:android      # or run:ios: development build on a device/emulator
+npx expo start --dev-client   # dev server for an installed development build
 npm run typecheck && npm run lint && npm test
+```
+
+### Compile
+
+The app uses native modules (`expo-sqlite`, `expo-secure-store`, `react-native-svg`...), so it needs a development or standalone build, not Expo Go. Rebuild after adding a native package or changing `app.json` plugins (for example, this branch added `expo-sqlite`).
+
+Locally (needs the Android SDK and JDK 17, or Xcode for iOS):
+
+```sh
+cd mobile
+npx expo prebuild --clean               # regenerate android/ and ios/ from app.json (never edit them by hand)
+npx expo run:android                    # debug build, installed on a connected device or emulator
+npx expo run:android --variant release  # standalone release build, no dev server needed
+npx expo run:ios                        # macOS only
+```
+
+Standalone APK with Gradle directly (after `prebuild`):
+
+```sh
+cd mobile/android
+./gradlew assembleRelease               # -> app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+Without a release keystore, the release variant is signed with the debug key: fine for your own phone, not for a store.
+
+JavaScript bundle only (what CI checks):
+
+```sh
+npx expo export --platform android --output-dir /tmp/expo-export
 ```
 
 `npm test` replays cases generated from the backend (`test/gen_parity.py`, `test/gen_scenario.py`) against the phone's port of the progression, program and statistics logic. Regenerate them after changing a backend rule:
@@ -135,6 +166,7 @@ Without a local Android SDK, build in the cloud with Expo Build (free Expo accou
 npx eas-cli@latest login
 npx eas-cli@latest build -p android --profile development   # dev client APK, then: npx expo start --dev-client
 npx eas-cli@latest build -p android --profile preview       # standalone APK, no dev server needed
+npx eas-cli@latest build -p android --profile preview --local  # same build on this machine (needs the Android SDK)
 ```
 
 Open the build link on the phone to install the APK. Rebuild only when native config changes (`app.json` plugins, new native packages); JS changes reload from `npx expo start`.
@@ -143,7 +175,7 @@ Use a development or preview build rather than Expo Go: Expo Go doesn't apply th
 
 ## Branching and releases
 
-The project uses gitflow. CI (`.github/workflows/ci.yml`) runs ruff and pytest on the backend, oxlint and the build on the frontend, and typecheck, lint and an Android bundle export on the mobile app, for every PR into `develop`/`main` and every push to `main`, `develop`, `release/*` and `hotfix/*`.
+The project uses gitflow. CI (`.github/workflows/ci.yml`) runs ruff and pytest on the backend, oxlint and the build on the frontend, and typecheck, lint, tests and an Android bundle export on the mobile app, for every PR into `develop`/`main` and every push to `main`, `develop`, `release/*` and `hotfix/*`.
 
 | Branch | Image tags published |
 |---|---|
