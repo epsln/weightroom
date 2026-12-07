@@ -1,6 +1,7 @@
 /** HTTP client for the Weightroom API. All weights are kg on the wire. */
 
 import type {
+  Id,
   ActualMax, BodyweightEntry, Enrollment, ExerciseName, IntensityWeek, LibraryExercise, Lift, LiftEstimate,
   LiftHistoryPoint, NextWorkout, PreviousPerformance, Profile, Program, ProgramInput, ProgramSummary, Prs,
   PrTimeline, RepCurvePoint, SessionDetail, SessionSummary, Streak, TotalPoint, TrainingMax, WeekVolume, WorkoutUpload,
@@ -75,19 +76,19 @@ export function createApi(server: string, token: string | null) {
     updateProfile: (fields: Partial<Pick<Profile, 'units' | 'plate_step_kg'>>) => send<Profile>('PUT', '/api/profile', fields),
     library: () => get<LibraryExercise[]>('/api/exercises/library'),
     trainingMaxes: () => get<TrainingMax[]>('/api/training-maxes'),
-    setTrainingMax: (exerciseId: number, body: { weight_kg?: number; from_estimate?: boolean; pct?: number }) =>
+    setTrainingMax: (exerciseId: Id | number, body: { weight_kg?: number; from_estimate?: boolean; pct?: number }) =>
       send<TrainingMax>('PUT', `/api/training-maxes/${exerciseId}`, body),
-    deleteTrainingMax: (exerciseId: number) => send<{ ok: boolean }>('DELETE', `/api/training-maxes/${exerciseId}`),
+    deleteTrainingMax: (exerciseId: Id | number) => send<{ ok: boolean }>('DELETE', `/api/training-maxes/${exerciseId}`),
     programs: () => get<ProgramSummary[]>('/api/programs'),
-    program: (id: number) => get<Program>(`/api/programs/${id}`),
+    program: (id: Id | number) => get<Program>(`/api/programs/${id}`),
     createProgram: (body: ProgramInput) => send<Program>('POST', '/api/programs', body),
-    updateProgram: (id: number, body: ProgramInput) => send<Program>('PUT', `/api/programs/${id}`, body),
-    deleteProgram: (id: number) => send<{ ok: boolean }>('DELETE', `/api/programs/${id}`),
+    updateProgram: (id: Id | number, body: ProgramInput) => send<Program>('PUT', `/api/programs/${id}`, body),
+    deleteProgram: (id: Id | number) => send<{ ok: boolean }>('DELETE', `/api/programs/${id}`),
     importProgram: (json: unknown) => send<Program>('POST', '/api/programs/import', json),
-    exportProgram: (id: number) => get<ProgramInput & { format: string }>(`/api/programs/${id}/export`),
-    enroll: (id: number, week = 1, day = 1) => send<Enrollment>('POST', `/api/programs/${id}/enroll`, { week, day }),
+    exportProgram: (id: Id | number) => get<ProgramInput & { format: string }>(`/api/programs/${id}/export`),
+    enroll: (id: Id | number, week = 1, day = 1) => send<Enrollment>('POST', `/api/programs/${id}/enroll`, { week, day }),
     unenroll: () => send<{ ok: boolean }>('DELETE', '/api/enrollments/active'),
-    nextWorkout: (dayId?: number) => get<NextWorkout | null>(`/api/workouts/next${dayId != null ? `?day_id=${dayId}` : ''}`),
+    nextWorkout: (dayId?: Id | number) => get<NextWorkout | null>(`/api/workouts/next${dayId != null ? `?day_id=${dayId}` : ''}`),
     moveEnrollment: (week: number, day: number) => send<Enrollment>('PUT', '/api/enrollments/active', { week, day }),
     streak: (weeks = 12) => get<Streak>(`/api/streak?weeks=${weeks}`),
     prs: () => get<Prs>('/api/prs'),

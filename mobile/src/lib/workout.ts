@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto'
-import type { NextWorkout, SetType, Units, WorkoutUpload } from './api'
+import type { Id, NextWorkout, SetType, Units, WorkoutUpload } from './api'
 import { localIso, parseNum, toKg } from './format'
 import { persistedStore } from './store'
 import { stopRest } from './timer'
@@ -38,17 +38,14 @@ export interface Draft {
   exercises: DraftExercise[]
   /** Set when the workout follows a program day. */
   program?: string | null
-  enrollmentId?: number | null
-  programDayId?: number | null
+  enrollmentId?: Id | null
+  programDayId?: Id | null
 }
 
 export const DEFAULT_REST_SEC = 180
 
 /** The in-progress workout survives app restarts. */
 export const draftStore = persistedStore<Draft | null>('weightroom.draft', null)
-
-/** Last fetched program day, so "Today" works offline. Cleared when a program workout is finished. */
-export const nextStore = persistedStore<NextWorkout | null>('weightroom.next', null)
 
 export const newKey = () => randomUUID()
 

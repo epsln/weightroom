@@ -1,69 +1,66 @@
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
-import { useCallback, useState } from 'react'
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
+import { useState } from 'react'
 import { Alert, Pressable, ScrollView, Share, View } from 'react-native'
-import type { Program } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
+import { errorMessage, mutate, query, useProfile, useQuery } from '@/lib/local'
 import { describe } from '@/lib/programs'
-import { nextStore } from '@/lib/workout'
+import * as programs from '@/lib/repo/programs'
+import type { Sql } from '@/lib/repo/sql'
 import { startProgramDay } from '@/components/startDay'
 import { Button, Card, T, colors, styles } from '@/components/ui'
 
 export default function ProgramDetail() {
   const { id } = useLocalSearchParams<{ id: string }>()
-  const api = useApi()
-  const { session } = useAuth()
-  const units = session?.units ?? 'kg'
+  const { units } = useProfile()
   const router = useRouter()
-  const [program, setProgram] = useState<Program>()
+  const { data: program, error, loading } = useQuery((db) => programs.getProgram(db, id), [id])
   const [err, setErr] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  const load = useCallback(() => {
-    api.program(Number(id)).then(setProgram, (e) => setErr(e instanceof Error ? e.message : String(e)))
-  }, [api, id])
-  useFocusEffect(load)
-
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: (db: Sql) => Promise<unknown>) => {
     setBusy(true)
     setErr(undefined)
     try {
-      await fn()
-      nextStore.set(await api.nextWorkout().catch(() => null))
-      load()
+      await mutate(fn)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorMessage(e))
     } finally {
       setBusy(false)
     }
   }
 
-  if (!program) return <View style={styles.screen}>{err && <T style={[styles.error, { padding: 16 }]}>{err}</T>}</View>
+  if (!program) {
+    return (
+      <View style={[styles.screen, styles.content]}>
+        {error ? <T style={styles.error}>{error}</T> : <T muted>{loading ? 'Loading…' : 'Program not found.'}</T>}
+      </View>
+    )
+  }
   const enrolled = program.enrollment
 
   const enroll = () =>
     Alert.alert(`Start ${program.name}?`, 'Any other active program is stopped. You start at week 1, day 1 (tap a day to start elsewhere).', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Start', onPress: () => void run(() => api.enroll(program.id)) },
+      { text: 'Start', onPress: () => void run((db) => programs.enroll(db, program.id)) },
     ])
   const done = new Set(enrolled?.completed_day_ids ?? [])
-  const dayActions = (d: { id: number; week_num: number; day_num: number }) => {
+  const dayActions = (d: { id: string; week_num: number; day_num: number }) => {
     const label = `Week ${d.week_num}, day ${d.day_num}`
     if (!enrolled) {
       Alert.alert(label, `Start ${program.name} from this day? Any other active program is stopped.`, [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Start here', onPress: () => void run(() => api.enroll(program.id, d.week_num, d.day_num)) },
+        { text: 'Start here', onPress: () => void run((db) => programs.enroll(db, program.id, d.week_num, d.day_num)) },
       ])
       return
     }
     Alert.alert(label, done.has(d.id) ? 'Already logged in this run.' : undefined, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Make it the next day', onPress: () => void run(() => api.moveEnrollment(d.week_num, d.day_num)) },
+      { text: 'Make it the next day', onPress: () => void run((db) => programs.moveEnrollment(db, d.week_num, d.day_num)) },
       {
         text: 'Start workout',
         onPress: () =>
-          void api.nextWorkout(d.id).then(
+          void query((db) => programs.nextWorkout(db, d.id)).then(
             (day) => day && startProgramDay(day, units, router),
-            (e) => setErr(e instanceof Error ? e.message : String(e)),
+            (e) => setErr(errorMessage(e)),
           ),
       },
     ])
@@ -71,14 +68,14 @@ export default function ProgramDetail() {
   const stop = () =>
     Alert.alert('Stop this program?', 'Logged workouts are kept.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Stop', style: 'destructive', onPress: () => void run(() => api.unenroll()) },
+      { text: 'Stop', style: 'destructive', onPress: () => void run((db) => programs.unenroll(db)) },
     ])
   const share = async () => {
     try {
-      const json = await api.exportProgram(program.id)
+      const json = await query((db) => programs.exportProgram(db, program.id))
       await Share.share({ title: program.name, message: JSON.stringify(json, null, 2) })
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorMessage(e))
     }
   }
   const remove = () =>
@@ -88,12 +85,9 @@ export default function ProgramDetail() {
         text: 'Delete',
         style: 'destructive',
         onPress: () =>
-          void api.deleteProgram(program.id).then(
-            () => {
-              if (enrolled) nextStore.set(null)
-              router.back()
-            },
-            (e) => setErr(String(e)),
+          void mutate((db) => programs.deleteProgram(db, program.id)).then(
+            () => router.back(),
+            (e) => setErr(errorMessage(e)),
           ),
       },
     ])
@@ -147,7 +141,7 @@ export default function ProgramDetail() {
       ))}
       <View style={styles.row}>
         <Button variant="ghost" title="Edit" style={{ flex: 1 }}
-          onPress={() => router.push({ pathname: '/programs/edit', params: { id: String(program.id) } })} />
+          onPress={() => router.push({ pathname: '/programs/edit', params: { id: program.id } })} />
         <Button variant="ghost" title="Share JSON" style={{ flex: 1 }} onPress={share} />
       </View>
       <Button variant="danger" title="Delete program" onPress={remove} />

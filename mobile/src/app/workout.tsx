@@ -2,12 +2,12 @@ import { useKeepAwake } from 'expo-keep-awake'
 import { Stack, useRouter } from 'expo-router'
 import { useEffect, useState } from 'react'
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from 'react-native'
-import { useApi } from '@/lib/auth'
-import { fmtDuration } from '@/lib/format'
-import { enqueue, flush } from '@/lib/queue'
+import { useAuth } from '@/lib/auth'
+import { finishWorkout } from '@/lib/finish'
+import { fmtDuration, fmtWeight } from '@/lib/format'
+import { errorMessage } from '@/lib/local'
 import { useStore, useStoreLoaded } from '@/lib/store'
-import { stopRest } from '@/lib/timer'
-import { doneCount, draftStore, nextStore, toUpload } from '@/lib/workout'
+import { doneCount, draftStore } from '@/lib/workout'
 import { ExerciseCard } from '@/components/ExerciseCard'
 import { RestBar } from '@/components/RestBar'
 import { confirmAbandon } from '@/components/ActiveWorkoutBar'
@@ -24,7 +24,8 @@ function Elapsed({ since }: { since: number }) {
 
 export default function Workout() {
   useKeepAwake()
-  const api = useApi()
+  const { api } = useAuth()
+  const [saving, setSaving] = useState(false)
   const router = useRouter()
   const draft = useStore(draftStore)
   const loaded = useStoreLoaded(draftStore)
@@ -47,13 +48,18 @@ export default function Workout() {
       {
         text: 'Finish',
         onPress: () => {
-          // Queue first so the workout is safe on disk before the draft is cleared.
-          enqueue(draft.id, toUpload(draft, new Date()))
-          draftStore.set(null)
-          // The server advances the program on upload; don't offer the same day again meanwhile.
-          if (draft.enrollmentId != null) nextStore.set(null)
-          void stopRest()
-          void flush(api)
+          setSaving(true)
+          finishWorkout(draft, api)
+            .then((r) => {
+              if (r.tm_changes.length) {
+                Alert.alert(
+                  'Training maxes updated',
+                  r.tm_changes.map((c) => `${c.exercise}: ${fmtWeight(c.from_kg, draft.units)} → ${fmtWeight(c.to_kg, draft.units)} ${draft.units} (${c.reps} reps)`).join('\n'),
+                )
+              }
+            })
+            .catch((e) => Alert.alert('Could not save the workout', `${errorMessage(e)}\nIt is still in progress.`))
+            .finally(() => setSaving(false))
         },
       },
     ])
@@ -83,7 +89,7 @@ export default function Workout() {
             multiline
             maxLength={2000}
           />
-          <Button title={`Finish · ${done} sets`} onPress={finish} />
+          <Button title={`Finish · ${done} sets`} onPress={finish} loading={saving} />
           <Button variant="danger" title="Abandon workout" onPress={() => confirmAbandon()} />
         </ScrollView>
       </KeyboardAvoidingView>

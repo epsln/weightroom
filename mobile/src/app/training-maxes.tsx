@@ -1,47 +1,35 @@
-import { useFocusEffect } from 'expo-router'
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FlatList, Pressable, View } from 'react-native'
 import type { LibraryExercise, TrainingMax } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
 import { fmtWeight, parseNum, toKg } from '@/lib/format'
+import { errorMessage, mutate, useProfile, useQuery } from '@/lib/local'
+import { deleteTrainingMax, listLibrary, listTrainingMaxes, setTrainingMax } from '@/lib/repo/exercises'
+import { updateProfile } from '@/lib/repo/profile'
+import type { Sql } from '@/lib/repo/sql'
 import { Button, Card, Field, T, colors, styles } from '@/components/ui'
 
 export default function TrainingMaxes() {
-  const api = useApi()
-  const { session } = useAuth()
-  const units = session?.units ?? 'kg'
-  const [tms, setTms] = useState<TrainingMax[]>([])
-  const [library, setLibrary] = useState<LibraryExercise[]>([])
-  const [step, setStep] = useState('')
+  const profile = useProfile()
+  const units = profile.units
+  const { data } = useQuery(async (db) => ({ tms: await listTrainingMaxes(db), library: await listLibrary(db) }), [])
+  const tms = useMemo(() => data?.tms ?? [], [data])
+  const library = useMemo(() => data?.library ?? [], [data])
+  // Being edited; otherwise the saved plate step is shown.
+  const [stepEdit, setStep] = useState<string | null>(null)
+  const step = stepEdit ?? fmtWeight(profile.plate_step_kg, units)
   const [q, setQ] = useState('')
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
   const [err, setErr] = useState<string>()
-
-  const load = useCallback(async () => {
-    try {
-      const [t, l, p] = await Promise.all([api.trainingMaxes(), api.library(), api.profile()])
-      setTms(t)
-      setLibrary(l)
-      setStep(fmtWeight(p.plate_step_kg, units))
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    }
-  }, [api, units])
-  useFocusEffect(
-    useCallback(() => {
-      void load()
-    }, [load]),
-  )
 
   const saveStep = async () => {
     const v = parseNum(step)
     if (v == null || v <= 0) return setErr('Plate step must be a positive number.')
     try {
-      const p = await api.updateProfile({ plate_step_kg: Math.round(toKg(v, units) * 1000) / 1000 })
-      setStep(fmtWeight(p.plate_step_kg, units))
+      await mutate((db) => updateProfile(db, { plate_step_kg: Math.round(toKg(v, units) * 1000) / 1000 }))
+      setStep(null)
       setErr(undefined)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorMessage(e))
     }
   }
 
@@ -79,9 +67,9 @@ export default function TrainingMaxes() {
           ex={item}
           tm={byId.get(item.id)}
           units={units}
+          stepKg={profile.plate_step_kg}
           open={open === item.id}
           onToggle={() => setOpen((o) => (o === item.id ? null : item.id))}
-          onChanged={load}
           onError={setErr}
         />
       )}
@@ -90,28 +78,26 @@ export default function TrainingMaxes() {
   )
 }
 
-function TmRow({ ex, tm, units, open, onToggle, onChanged, onError }: {
+function TmRow({ ex, tm, units, stepKg, open, onToggle, onError }: {
   ex: LibraryExercise
   tm?: TrainingMax
   units: 'kg' | 'lb'
+  stepKg: number
   open: boolean
   onToggle: () => void
-  onChanged: () => Promise<void>
   onError: (e: string | undefined) => void
 }) {
-  const api = useApi()
   const [value, setValue] = useState(tm ? fmtWeight(tm.weight_kg, units) : '')
   const [pct, setPct] = useState('90')
   const [busy, setBusy] = useState(false)
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: (db: Sql) => Promise<unknown>) => {
     setBusy(true)
     onError(undefined)
     try {
-      await fn()
-      await onChanged()
+      await mutate(fn)
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e))
+      onError(errorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -119,12 +105,12 @@ function TmRow({ ex, tm, units, open, onToggle, onChanged, onError }: {
   const saveManual = () => {
     const v = parseNum(value)
     if (v == null || v <= 0) return onError('Enter a weight.')
-    void run(() => api.setTrainingMax(ex.id, { weight_kg: Math.round(toKg(v, units) * 100) / 100 }))
+    void run((db) => setTrainingMax(db, ex.id, { weight_kg: Math.round(toKg(v, units) * 100) / 100 }))
   }
   const fromEstimate = () => {
     const p = parseNum(pct)
     if (p == null || p <= 0 || p > 120) return onError('Percentage must be 1–120.')
-    void run(() => api.setTrainingMax(ex.id, { from_estimate: true, pct: p / 100 }))
+    void run((db) => setTrainingMax(db, ex.id, { from_estimate: true, pct: p / 100, step_kg: stepKg }))
   }
 
   return (
@@ -156,7 +142,7 @@ function TmRow({ ex, tm, units, open, onToggle, onChanged, onError }: {
             <Button variant="ghost" title="Use estimated 1RM" style={{ flex: 1 }} loading={busy} onPress={fromEstimate} />
           </View>
           {tm && (
-            <Button variant="ghost" title="Remove training max" onPress={() => void run(() => api.deleteTrainingMax(ex.id))} />
+            <Button variant="ghost" title="Remove training max" onPress={() => void run((db) => deleteTrainingMax(db, ex.id))} />
           )}
         </View>
       )}

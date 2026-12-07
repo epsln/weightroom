@@ -1,56 +1,33 @@
-import { useFocusEffect, useRouter } from 'expo-router'
-import { useCallback, useEffect, useState } from 'react'
-import { Alert, AppState, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useRouter } from 'expo-router'
+import { useEffect } from 'react'
+import { Alert, AppState, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { Streak } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
+import { useAuth } from '@/lib/auth'
 import { fmtDate } from '@/lib/format'
+import { useProfile, useQuery } from '@/lib/local'
 import { summarizeSets } from '@/lib/programs'
 import { discard, flush, queueStore } from '@/lib/queue'
-import { persistedStore, useStore } from '@/lib/store'
-import { doneCount, draftStore, newDraft, nextStore } from '@/lib/workout'
+import { nextWorkout } from '@/lib/repo/programs'
+import { weekStreak } from '@/lib/repo/stats'
+import { useStore } from '@/lib/store'
+import { doneCount, draftStore, newDraft } from '@/lib/workout'
 import { confirmAbandon } from '@/components/ActiveWorkoutBar'
 import { startProgramDay } from '@/components/startDay'
 import { Button, Card, T, colors, styles } from '@/components/ui'
 
-/** Last streak, so the card shows offline. */
-const streakStore = persistedStore<Streak | null>('weightroom.streak', null)
-
 export default function Today() {
-  const api = useApi()
-  const { session, signOut, setUnits } = useAuth()
+  const { api, session } = useAuth()
   const router = useRouter()
+  const { units } = useProfile()
   const draft = useStore(draftStore)
   const queue = useStore(queueStore)
-  const next = useStore(nextStore)
-  const streak = useStore(streakStore)
-  const [loading, setLoading] = useState(false)
-  const [err, setErr] = useState<string>()
+  const { data: next, error: nextErr } = useQuery((db) => nextWorkout(db), [])
+  const { data: streak } = useQuery((db) => weekStreak(db), [])
 
-  const sessionUnits = session?.units
-  const units = sessionUnits ?? 'kg'
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    setErr(undefined)
-    try {
-      await flush(api)
-      const [profile, nextDay, s] = await Promise.all([api.profile(), api.nextWorkout(), api.streak(12)])
-      nextStore.set(nextDay)
-      streakStore.set(s)
-      if (profile.units !== sessionUnits) setUnits(profile.units)
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [api, sessionUnits, setUnits])
-
-  useFocusEffect(
-    useCallback(() => {
-      void refresh()
-    }, [refresh]),
-  )
-
+  // Uploads to the server, when one is connected.
   useEffect(() => {
+    if (!api) return
+    void flush(api)
     const sub = AppState.addEventListener('change', (s) => s === 'active' && void flush(api))
     return () => sub.remove()
   }, [api])
@@ -60,21 +37,11 @@ export default function Today() {
     router.push('/workout')
   }
 
-  const confirmSignOut = () =>
-    Alert.alert('Sign out?', queue.length ? `${queue.length} workout(s) not uploaded yet will stay on this phone.` : undefined, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => void signOut() },
-    ])
-
   const draftIsToday = draft != null && next != null && draft.programDayId === next.program_day_id
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={colors.text} />}
-    >
-      <StreakCard streak={streak} />
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <StreakCard streak={streak ?? null} />
 
       {draft && !draftIsToday && (
         <Card style={{ borderColor: colors.accent }}>
@@ -118,9 +85,10 @@ export default function Today() {
         <Button variant={next ? 'ghost' : 'primary'} title={next ? 'Start empty workout' : 'Start workout'} onPress={startEmpty} />
       )}
 
-      {queue.length > 0 && (
+      {api && queue.length > 0 && (
         <Card>
           <T style={styles.h2}>Waiting to upload</T>
+          <T small muted>Saved on this phone; they will reach {session?.server} when it is reachable.</T>
           {queue.map((p) => (
             <View key={p.id} style={[styles.row, { justifyContent: 'space-between' }]}>
               <View style={{ flex: 1 }}>
@@ -130,27 +98,24 @@ export default function Today() {
               {p.error && (
                 <Button
                   variant="ghost"
-                  title="Discard"
+                  title="Don't upload"
                   onPress={() =>
-                    Alert.alert('Discard this workout?', 'It will be lost.', [
+                    Alert.alert('Stop uploading this workout?', 'It stays on this phone but will not be sent to the server.', [
                       { text: 'Cancel', style: 'cancel' },
-                      { text: 'Discard', style: 'destructive', onPress: () => discard(p.id) },
+                      { text: "Don't upload", style: 'destructive', onPress: () => discard(p.id) },
                     ])
                   }
                 />
               )}
             </View>
           ))}
-          <Button variant="ghost" title="Retry now" onPress={() => void flush(api, { retryFailed: true }).then(refresh)} />
+          <Button variant="ghost" title="Retry now" onPress={() => void flush(api, { retryFailed: true })} />
         </Card>
       )}
 
-      {err && <T style={styles.error}>{err}</T>}
+      {nextErr && <T style={styles.error}>{nextErr}</T>}
 
-      <View style={{ gap: 6, marginTop: 12 }}>
-        <T small muted>{session?.server} · {units}</T>
-        <Button variant="ghost" title="Sign out" onPress={confirmSignOut} />
-      </View>
+      <Button variant="ghost" title="Settings" onPress={() => router.push('/settings')} />
     </ScrollView>
   )
 }

@@ -1,7 +1,11 @@
 import { Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
-import { AuthProvider, useAuth } from '@/lib/auth'
-import { colors } from '@/components/ui'
+import { useEffect } from 'react'
+import { View } from 'react-native'
+import { AuthProvider } from '@/lib/auth'
+import { useProfile } from '@/lib/local'
+import { importLegacyQueue } from '@/lib/migrateLegacy'
+import { T, colors, styles } from '@/components/ui'
 
 export default function RootLayout() {
   return (
@@ -13,7 +17,18 @@ export default function RootLayout() {
 }
 
 function RootStack() {
-  const { session } = useAuth()
+  const profile = useProfile()
+  useEffect(() => {
+    void importLegacyQueue().catch(() => {})
+  }, [])
+  // Everything lives on the phone: wait for the local database, not for a server.
+  if (!profile.loaded) {
+    return (
+      <View style={[styles.screen, styles.content, { justifyContent: 'center' }]}>
+        <T muted>Opening…</T>
+      </View>
+    )
+  }
   return (
     <Stack
       screenOptions={{
@@ -22,7 +37,7 @@ function RootStack() {
         contentStyle: { backgroundColor: colors.bg },
       }}
     >
-      <Stack.Protected guard={session != null}>
+      <Stack.Protected guard={profile.onboarded}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Weightroom' }} />
         <Stack.Screen name="workout" options={{ title: 'Workout', gestureEnabled: false }} />
         <Stack.Screen name="exercise-picker" options={{ title: 'Add exercise', presentation: 'modal' }} />
@@ -33,10 +48,12 @@ function RootStack() {
         <Stack.Screen name="programs/pick-exercise" options={{ title: 'Choose exercise', presentation: 'modal' }} />
         <Stack.Screen name="programs/presets" options={{ title: 'Presets', presentation: 'modal' }} />
         <Stack.Screen name="training-maxes" options={{ title: 'Training maxes' }} />
+        <Stack.Screen name="settings" options={{ title: 'Settings' }} />
       </Stack.Protected>
-      <Stack.Protected guard={session == null}>
-        <Stack.Screen name="sign-in" options={{ headerShown: false }} />
+      <Stack.Protected guard={!profile.onboarded}>
+        <Stack.Screen name="welcome" options={{ headerShown: false }} />
       </Stack.Protected>
+      <Stack.Screen name="server" options={{ title: 'Server', presentation: 'modal' }} />
     </Stack>
   )
 }

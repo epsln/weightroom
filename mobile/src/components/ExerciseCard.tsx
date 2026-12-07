@@ -1,8 +1,8 @@
 import * as Haptics from 'expo-haptics'
-import { useEffect, useState } from 'react'
 import { ActionSheetIOS, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { PreviousPerformance, Units } from '@/lib/api'
-import { useApi } from '@/lib/auth'
+import { useQuery } from '@/lib/local'
+import { previous } from '@/lib/repo/workouts'
 import { fmtDate, fmtDuration, fmtWeight, parseNum } from '@/lib/format'
 import { startRest } from '@/lib/timer'
 import {
@@ -19,27 +19,8 @@ import { Card, T, colors, styles } from './ui'
 
 const TYPE_LABEL = { working: '', amrap: 'AMRAP', dropset: 'DROP' } as const
 
-const previousCache = new Map<string, PreviousPerformance | null>()
-
 function usePrevious(name: string, excludeId: string) {
-  const api = useApi()
-  const key = name.toLowerCase()
-  const [prev, setPrev] = useState(() => previousCache.get(key))
-  useEffect(() => {
-    if (previousCache.has(key)) return
-    let alive = true
-    api
-      .previous(name, excludeId)
-      .then((p) => {
-        previousCache.set(key, p)
-        if (alive) setPrev(p)
-      })
-      .catch(() => {}) // offline: no hint, not an error
-    return () => {
-      alive = false
-    }
-  }, [api, key, name, excludeId])
-  return prev
+  return useQuery((db) => previous(db, name, excludeId), [name, excludeId]).data
 }
 
 function choose(title: string, options: string[], onPick: (i: number) => void) {
