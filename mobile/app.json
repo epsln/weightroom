@@ -30,7 +30,8 @@
           "enableRemoteNotifications": false
         }
       ],
-      "./plugins/withUserCertificates"
+      "./plugins/withUserCertificates",
+      "expo-sqlite"
     ],
     "experiments": {
       "typedRoutes": true

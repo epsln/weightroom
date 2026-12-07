@@ -105,20 +105,28 @@ docker pull ghcr.io/epsln/weightroom:develop  # tip of develop
 
 ## 4. Mobile app
 
-`mobile/` is an Expo (React Native) app for logging workouts at the gym. Workouts go to `PUT /api/workouts/{id}` and show up in the dashboard like Boostcamp sessions (`source = 'companion'`). Boostcamp syncs never overwrite them, so both can be used side by side.
+`mobile/` is an Expo (React Native) app for logging workouts at the gym. It works without a server: history, programs, training maxes, bodyweight and statistics are stored on the phone (SQLite) and computed there.
 
-- **Sign in** with the server's HTTPS address and `WEIGHTROOM_PASSWORD`. The app stores its token in the device keychain (`expo-secure-store`) and appears under **Settings → Devices**.
+- **Server (optional)**: under **Settings → Server**, connect with the server's HTTPS address and `WEIGHTROOM_PASSWORD`. The app stores its token in the device keychain (`expo-secure-store`) and appears under **Settings → Devices** on the dashboard. Connecting copies the server's history, programs, training maxes and bodyweight to the phone; new workouts are then uploaded with `PUT /api/workouts/{id}` and show up in the dashboard like Boostcamp sessions (`source = 'companion'`). Boostcamp syncs never overwrite them. Programs and other changes made on the phone are not sent to the server yet.
 - **Workout runner**: add exercises (from your history, or new names), check off sets with weight, reps and RPE or RIR, and mark AMRAP / drop sets (tap the set number; long-press to delete). The last session's sets are shown and used as placeholders. Warm-ups aren't logged.
 - **Rest timer** starts when a set is checked off, per-exercise duration, with a local notification when the app is in the background.
 - **Programs**: build programs on the phone (weeks → days → exercises with RPE, RIR, % of training max, linear or double progression; or set by set for ramps, pyramids, 5/3/1 waves and drop sets, with one-tap presets), import/share them as JSON, and start one. The home screen then shows **Today** with target weights and reps, which pre-fill the workout. Logging it moves the program to the next day.
-- **Offline**: the workout in progress is saved on the phone. Finished workouts go to an upload queue that retries on launch, when the app returns to the foreground, and on pull-to-refresh. Each workout has an id generated on the phone, so retries never create duplicates.
+- **Offline**: everything works offline, including program progression and AMRAP training-max updates. With a server connected, finished workouts also go to an upload queue that retries on launch and when the app returns to the foreground. Each workout has an id generated on the phone, so retries never create duplicates.
 
 ```sh
 cd mobile
 npm install
 npx expo start            # dev server
 npx expo run:android      # or run:ios: development build on a device/emulator
-npm run typecheck && npm run lint
+npm run typecheck && npm run lint && npm test
+```
+
+`npm test` replays cases generated from the backend (`test/gen_parity.py`, `test/gen_scenario.py`) against the phone's port of the progression, program and statistics logic. Regenerate them after changing a backend rule:
+
+```sh
+cd backend
+PYTHONPATH=. uv run python ../mobile/test/gen_parity.py
+PYTHONPATH=. uv run python ../mobile/test/gen_scenario.py
 ```
 
 Without a local Android SDK, build in the cloud with Expo Build (free Expo account; profiles in `eas.json`):

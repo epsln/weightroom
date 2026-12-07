@@ -1,39 +1,17 @@
 import { useRouter } from 'expo-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FlatList, Pressable, View } from 'react-native'
-import { ApiError, type LibraryExercise } from '@/lib/api'
-import { useApi } from '@/lib/auth'
+import { useQuery } from '@/lib/local'
 import { exercisePick } from '@/lib/pickers'
+import { listLibrary } from '@/lib/repo/exercises'
 import { matchScore, norm } from '@/lib/search'
-import { persistedStore, useStore } from '@/lib/store'
 import { Card, Field, T, styles } from '@/components/ui'
 
-/** Last known library, so the picker is instant and works offline. */
-const libraryStore = persistedStore<LibraryExercise[]>('weightroom.library', [])
-
 export default function PickExercise() {
-  const api = useApi()
   const router = useRouter()
-  const library = useStore(libraryStore)
-  const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState<string>()
+  const { data, error: err, loading } = useQuery(listLibrary, [])
+  const library = useMemo(() => data ?? [], [data])
   const [q, setQ] = useState('')
-
-  useEffect(() => {
-    api
-      .library()
-      .catch((e) => {
-        // Server without the library endpoint: fall back to names from history.
-        if (e instanceof ApiError && e.status === 404) {
-          return api.exercises().then((names) =>
-            names.map((x, i): LibraryExercise => ({ id: -1 - i, name: x.exercise, lift: x.lift, equipment: null, notes: null, training_max_kg: null, sets: x.sets })),
-          )
-        }
-        throw e
-      })
-      .then(libraryStore.set, (e) => setErr(`Couldn't refresh exercises: ${e instanceof Error ? e.message : String(e)}`))
-      .finally(() => setLoading(false))
-  }, [api])
 
   const list = useMemo(() => {
     const scored = library.flatMap((e) => {

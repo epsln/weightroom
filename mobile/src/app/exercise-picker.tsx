@@ -1,25 +1,17 @@
 import { useRouter } from 'expo-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FlatList, Pressable, View } from 'react-native'
-import type { ExerciseName } from '@/lib/api'
-import { useApi } from '@/lib/auth'
-import { persistedStore, useStore } from '@/lib/store'
+import { useQuery } from '@/lib/local'
+import { exerciseNames } from '@/lib/repo/stats'
 import { matchScore, norm } from '@/lib/search'
 import { addExercise } from '@/lib/workout'
 import { Card, Field, T, styles } from '@/components/ui'
 
-/** Last known exercise list, so the picker works offline. */
-const exercisesStore = persistedStore<ExerciseName[]>('weightroom.exercises', [])
-
 export default function ExercisePicker() {
-  const api = useApi()
   const router = useRouter()
-  const known = useStore(exercisesStore)
+  const { data } = useQuery(exerciseNames, [])
+  const known = useMemo(() => data ?? [], [data])
   const [q, setQ] = useState('')
-
-  useEffect(() => {
-    api.exercises().then(exercisesStore.set, () => {})
-  }, [api])
 
   const query = q.trim().toLowerCase()
   const list = useMemo(

@@ -1,48 +1,39 @@
 import { useRouter } from 'expo-router'
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Pressable, ScrollView, View } from 'react-native'
-import type { Program } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
-import { useStore } from '@/lib/store'
-import { nextStore } from '@/lib/workout'
+import { errorMessage, query, useProfile, useQuery } from '@/lib/local'
+import { activeEnrollment, getProgram, nextWorkout } from '@/lib/repo/programs'
 import { startProgramDay } from '@/components/startDay'
 import { Card, T, colors, styles } from '@/components/ui'
 
 /** Pick any day of the active program. Doing a day out of order doesn't skip the current one. */
 export default function ChooseDay() {
-  const api = useApi()
-  const { session } = useAuth()
-  const units = session?.units ?? 'kg'
+  const { units } = useProfile()
   const router = useRouter()
-  const next = useStore(nextStore)
-  const [program, setProgram] = useState<Program>()
+  const { data, error, loading } = useQuery(async (db) => {
+    const e = await activeEnrollment(db)
+    return e ? getProgram(db, e.program_id) : null
+  }, [])
+  const program = data ?? undefined
   const [err, setErr] = useState<string>()
-  const [busy, setBusy] = useState<number | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!next) return
-    api.program(next.program_id).then(setProgram, (e) => setErr(e instanceof Error ? e.message : String(e)))
-  }, [api, next])
+  const pick = async (dayId: string) => {
+    setBusy(dayId)
+    setErr(undefined)
+    try {
+      const day = await query((db) => nextWorkout(db, dayId))
+      if (!day) throw new Error('No active program.')
+      // Close this modal first, then open the workout.
+      startProgramDay(day, units, router, () => router.back())
+    } catch (e) {
+      setErr(errorMessage(e))
+    } finally {
+      setBusy(null)
+    }
+  }
 
-  const pick = useCallback(
-    async (dayId: number) => {
-      setBusy(dayId)
-      setErr(undefined)
-      try {
-        const day = await api.nextWorkout(dayId)
-        if (!day) throw new Error('No active program.')
-        // Close this modal first, then open the workout.
-        startProgramDay(day, units, router, () => router.back())
-      } catch (e) {
-        setErr(e instanceof Error ? e.message : String(e))
-      } finally {
-        setBusy(null)
-      }
-    },
-    [api, units, router],
-  )
-
-  if (!next) return <View style={[styles.screen, styles.content]}><T muted>No active program.</T></View>
+  if (!program) return <View style={[styles.screen, styles.content]}><T muted>{loading ? 'Loading…' : 'No active program.'}</T></View>
   const done = new Set(program?.enrollment?.completed_day_ids ?? [])
   const cur = program?.enrollment
 
@@ -51,8 +42,7 @@ export default function ChooseDay() {
       <T small muted>
         Doing another day doesn&apos;t skip the next one: it stays next until you log it. Logged days are marked ✓.
       </T>
-      {err && <T style={styles.error}>{err}</T>}
-      {!program && !err && <T muted>Loading…</T>}
+      {(err ?? error) && <T style={styles.error}>{err ?? error}</T>}
       {program?.weeks.map((w) => (
         <View key={w.week_num} style={{ gap: 8 }}>
           <T style={styles.h2}>Week {w.week_num}</T>

@@ -1,36 +1,37 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { useEffect, useState } from 'react'
 import { Alert, ScrollView, View } from 'react-native'
-import type { SessionDetail } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
 import { fmtDate, fmtDuration, fmtWeight } from '@/lib/format'
+import { errorMessage, mutate, useProfile, useQuery } from '@/lib/local'
+import { discard } from '@/lib/queue'
+import { sessionDetail } from '@/lib/repo/stats'
+import { deleteWorkout } from '@/lib/repo/workouts'
 import { Button, Card, T, styles } from '@/components/ui'
 
 export default function Session() {
   const { id } = useLocalSearchParams<{ id: string }>()
-  const api = useApi()
-  const { session } = useAuth()
-  const units = session?.units ?? 'kg'
+  const { units } = useProfile()
   const router = useRouter()
-  const [detail, setDetail] = useState<SessionDetail | null>(null)
-  const [err, setErr] = useState<string>()
-
-  useEffect(() => {
-    api.session(id).then(setDetail, (e) => setErr(String(e?.message ?? e)))
-  }, [api, id])
+  const { data: detail, error, loading } = useQuery((db) => sessionDetail(db, id), [id])
 
   const remove = () =>
-    Alert.alert('Delete this workout?', 'It will be removed from the dashboard too.', [
+    Alert.alert('Delete this workout?', 'It is removed from this phone.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
-        onPress: () => api.deleteWorkout(id).then(() => router.back(), (e) => Alert.alert('Could not delete', String(e?.message ?? e))),
+        onPress: () =>
+          mutate((db) => deleteWorkout(db, id)).then(
+            () => {
+              discard(id)
+              router.back()
+            },
+            (e) => Alert.alert('Could not delete', errorMessage(e)),
+          ),
       },
     ])
 
-  if (err) return <View style={[styles.screen, styles.content]}><T style={styles.error}>{err}</T></View>
-  if (!detail) return <View style={[styles.screen, styles.content]}><T muted>Loading…</T></View>
+  if (error) return <View style={[styles.screen, styles.content]}><T style={styles.error}>{error}</T></View>
+  if (!detail) return <View style={[styles.screen, styles.content]}><T muted>{loading ? 'Loading…' : 'Workout not found.'}</T></View>
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content} contentInsetAdjustmentBehavior="automatic">

@@ -1,36 +1,17 @@
-import { useFocusEffect, useRouter } from 'expo-router'
-import { useCallback, useState } from 'react'
-import { FlatList, Pressable, RefreshControl, View } from 'react-native'
-import type { ProgramSummary } from '@/lib/api'
-import { useApi } from '@/lib/auth'
+import { useRouter } from 'expo-router'
+import { useState } from 'react'
+import { FlatList, Pressable, View } from 'react-native'
+import { errorMessage, mutate, useQuery } from '@/lib/local'
+import { importProgram, listPrograms } from '@/lib/repo/programs'
 import { Button, Card, Field, T, colors, styles } from '@/components/ui'
 
 export default function Programs() {
-  const api = useApi()
   const router = useRouter()
-  const [items, setItems] = useState<ProgramSummary[]>([])
-  const [loading, setLoading] = useState(false)
+  const { data, error, loading } = useQuery(listPrograms, [])
+  const items = data ?? []
   const [err, setErr] = useState<string>()
   const [importing, setImporting] = useState(false)
   const [json, setJson] = useState('')
-
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    setErr(undefined)
-    try {
-      setItems(await api.programs())
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [api])
-
-  useFocusEffect(
-    useCallback(() => {
-      void refresh()
-    }, [refresh]),
-  )
 
   const doImport = async () => {
     setErr(undefined)
@@ -42,12 +23,12 @@ export default function Programs() {
       return
     }
     try {
-      const p = await api.importProgram(parsed)
+      const id = await mutate((db) => importProgram(db, parsed))
       setJson('')
       setImporting(false)
-      router.push({ pathname: '/programs/[id]', params: { id: String(p.id) } })
+      router.push({ pathname: '/programs/[id]', params: { id } })
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorMessage(e))
     }
   }
 
@@ -57,7 +38,6 @@ export default function Programs() {
       contentContainerStyle={styles.content}
       data={items}
       keyExtractor={(p) => String(p.id)}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={colors.text} />}
       ListHeaderComponent={
         <View style={{ gap: 10 }}>
           <View style={styles.row}>
@@ -79,7 +59,7 @@ export default function Programs() {
               <Button title="Import" disabled={!json.trim()} onPress={doImport} />
             </Card>
           )}
-          {err && <T style={styles.error}>{err}</T>}
+          {(err ?? error) && <T style={styles.error}>{err ?? error}</T>}
         </View>
       }
       renderItem={({ item }) => (

@@ -1,12 +1,13 @@
-import { useFocusEffect, useRouter } from 'expo-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useRouter } from 'expo-router'
+import { useEffect, useState } from 'react'
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   LIFTS, LIFT_LABEL, ZONES,
   type ActualMax, type BodyweightEntry, type IntensityWeek, type Lift, type LiftEstimate, type LiftHistoryPoint,
   type Prs, type PrTimeline, type RepCurvePoint, type SetRef, type TotalPoint, type Units, type WeekVolume, type Zone,
 } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
+import { mutate, query, useDataVersion, useProfile } from '@/lib/local'
+import * as st from '@/lib/repo/stats'
 import { fmtDate, fmtWeight, fromKg, parseNum, toKg } from '@/lib/format'
 import { ChartCard, LIFT_COLOR, LineChart, StackedBars, type Series } from '@/components/charts'
 import { Button, Chip, Field, T, colors, styles } from '@/components/ui'
@@ -45,8 +46,26 @@ function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
   return { data, error }
 }
 
+/** Statistics computed on the phone, with the shape of the server's endpoints. */
+function localStats(sex: 'm' | 'f') {
+  return {
+    prs: () => query((db) => st.prs(db)),
+    estimate: (l: Lift) => query((db) => st.liftEstimate(db, l)),
+    liftHistory: (l: Lift) => query((db) => st.liftHistory(db, l)),
+    actualMaxes: (l: Lift) => query((db) => st.actualMaxes(db, l)),
+    repCurve: (l: Lift) => query((db) => st.repMaxCurve(db, l)),
+    total: () => query((db) => st.totalSeries(db, sex)),
+    weekly: (weeks: number) => query((db) => st.weeklyVolume(db, weeks)),
+    intensity: (weeks: number, lift?: Lift) => query((db) => st.intensityDistribution(db, weeks, lift ?? null)),
+    prTimeline: () => query((db) => st.prTimeline(db)),
+    bodyweight: () => query((db) => st.listBodyweight(db)),
+    addBodyweight: (date: string, kg: number) => mutate((db) => st.setBodyweight(db, date, kg)),
+    deleteBodyweight: (date: string) => mutate((db) => st.deleteBodyweight(db, date)),
+  }
+}
+
 interface Ctx {
-  api: ReturnType<typeof useApi>
+  api: ReturnType<typeof localStats>
   version: number
   units: Units
   from: number | null
@@ -55,21 +74,12 @@ interface Ctx {
 }
 
 export default function Stats() {
-  const api = useApi()
-  const { session } = useAuth()
-  const units = session?.units ?? 'kg'
+  const { units, dots_formula } = useProfile()
+  const api = localStats(dots_formula)
   const router = useRouter()
-  const [version, setVersion] = useState(0)
+  // Bumped by every local write (a logged workout, a bodyweight entry...).
+  const version = useDataVersion()
   const [range, setRange] = useState<number | null>(365)
-  const first = useRef(true)
-
-  // Refetch when coming back to the tab (a workout may have been logged).
-  useFocusEffect(
-    useCallback(() => {
-      if (first.current) first.current = false
-      else setVersion((v) => v + 1)
-    }, []),
-  )
 
   // Fixed for the screen's lifetime: ranges are whole days, so it doesn't need to tick.
   const [now] = useState(() => Date.now())
@@ -77,11 +87,7 @@ export default function Stats() {
   const ctx: Ctx = { api, version, units, from, now, open: (id) => router.push({ pathname: '/session/[id]', params: { id } }) }
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={() => setVersion((v) => v + 1)} tintColor={colors.text} />}
-    >
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <View style={styles.wrap}>
         {RANGES.map((r) => (
           <Chip key={r.label} label={r.label} active={range === r.days} onPress={() => setRange(r.days)} />
@@ -98,7 +104,7 @@ export default function Stats() {
       <Intensity {...ctx} />
       <Section title="PRs & body" />
       <PrTimelineCard {...ctx} />
-      <Bodyweight {...ctx} onChanged={() => setVersion((v) => v + 1)} />
+      <Bodyweight {...ctx} onChanged={() => {}} />
     </ScrollView>
   )
 }

@@ -2,7 +2,9 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useState } from 'react'
 import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { LibraryExercise, SetType, Units } from '@/lib/api'
-import { useApi, useAuth } from '@/lib/auth'
+import { errorMessage, mutate, query, useProfile } from '@/lib/local'
+import { listLibrary } from '@/lib/repo/exercises'
+import { getProgram, saveProgram } from '@/lib/repo/programs'
 import {
   PRESETS,
   PROGRESSIONS,
@@ -38,9 +40,8 @@ const TYPE_SHORT: Record<SetType, string> = { working: '', amrap: 'AMRAP', drops
 
 export default function ProgramBuilder() {
   const { id } = useLocalSearchParams<{ id?: string }>()
-  const api = useApi()
-  const { session } = useAuth()
-  const units = session?.units ?? 'kg'
+  const profile = useProfile()
+  const units = profile.units
   const router = useRouter()
   const [draft, setDraft] = useState<ProgramDraft | null>(id ? null : newProgramDraft())
   const [library, setLibrary] = useState<LibraryExercise[]>([])
@@ -50,9 +51,15 @@ export default function ProgramBuilder() {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    api.library().then(setLibrary, () => {})
-    if (id) api.program(Number(id)).then((p) => setDraft(fromProgram(p, units)), (e) => setErr(String(e)))
-  }, [api, id, units])
+    if (!profile.loaded) return
+    query(listLibrary).then(setLibrary, () => {})
+    if (id) {
+      query((db) => getProgram(db, id)).then(
+        (p) => (p ? setDraft(fromProgram(p, units)) : setErr('Program not found.')),
+        (e) => setErr(errorMessage(e)),
+      )
+    }
+  }, [id, units, profile.loaded])
 
   if (!draft) return <View style={styles.screen}>{err && <T style={[styles.error, { padding: 16 }]}>{err}</T>}</View>
 
@@ -136,11 +143,11 @@ export default function ProgramBuilder() {
     setSaving(true)
     setErr(undefined)
     try {
-      const p = id ? await api.updateProgram(Number(id), body) : await api.createProgram(body)
+      const saved = await mutate((db) => saveProgram(db, body, id || undefined))
       if (id) router.back()
-      else router.replace({ pathname: '/programs/[id]', params: { id: String(p.id) } })
+      else router.replace({ pathname: '/programs/[id]', params: { id: saved } })
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorMessage(e))
     } finally {
       setSaving(false)
     }
