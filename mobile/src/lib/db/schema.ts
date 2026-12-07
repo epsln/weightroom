@@ -150,13 +150,6 @@ CREATE TABLE enrollments (
 -- At most one active enrollment.
 CREATE UNIQUE INDEX idx_enrollments_active ON enrollments(active) WHERE active = 1;
 
--- The workout in progress (at most one). JSON of lib/workout.ts Draft.
-CREATE TABLE drafts (
-    id         INTEGER PRIMARY KEY CHECK (id = 1),
-    body       TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
 -- Local changes waiting to reach the server, in order. Written in the same transaction as the change.
 CREATE TABLE outbox (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,5 +1,8 @@
 /** Domain types shared by the local database, the domain logic and the HTTP client. All weights are kg. */
 
+/** Record id. Local records use uuids; the server's integer ids are mapped during sync. */
+export type Id = string
+
 export type Lift = 'squat' | 'bench' | 'deadlift'
 export type Units = 'kg' | 'lb'
 export type SetType = 'working' | 'amrap' | 'dropset'
@@ -8,12 +11,15 @@ export interface Profile {
   name: string | null
   units: Units
   plate_step_kg: number
+  dots_formula?: 'm' | 'f'
+  /** Lift -> exercise names counted as that lift. */
+  lift_map?: Record<Lift, string[]>
 }
 
 export type ProgressionType = 'rpe' | 'rir' | 'pct_1rm' | 'linear' | 'double'
 
 export interface LibraryExercise {
-  id: number
+  id: Id
   name: string
   lift: Lift | null
   equipment: string | null
@@ -23,7 +29,7 @@ export interface LibraryExercise {
 }
 
 export interface TrainingMax {
-  exercise_id: number
+  exercise_id: Id
   exercise: string
   lift: Lift | null
   weight_kg: number
@@ -56,7 +62,7 @@ export interface AmrapRule {
 /** Prescription as sent to the server: `exercise` (name) or `exercise_id`.
  *  Straight sets use sets_count/rep_min/...; `sets` lists each set instead. */
 export interface PrescriptionInput {
-  exercise_id?: number
+  exercise_id?: Id
   exercise?: string
   sets?: PrescriptionSet[] | null
   sets_count?: number
@@ -81,7 +87,7 @@ export interface ProgramInput {
 }
 
 export interface Prescription extends Required<Omit<PrescriptionInput, 'exercise' | 'sets'>> {
-  id: number
+  id: Id
   exercise: string
   lift: Lift | null
   sets: PrescriptionSet[] | null
@@ -98,18 +104,18 @@ export interface ResolvedSet {
 }
 
 export interface Enrollment {
-  id: number
-  program_id: number
+  id: Id
+  program_id: Id
   started_at: string
   current_week: number
   current_day: number
   active: number
   /** Program days logged at least once in this enrollment (days can be done in any order). */
-  completed_day_ids?: number[]
+  completed_day_ids?: Id[]
 }
 
 export interface ProgramSummary {
-  id: number
+  id: Id
   name: string
   description: string | null
   weeks_count: number
@@ -119,7 +125,7 @@ export interface ProgramSummary {
 }
 
 export interface Program extends ProgramSummary {
-  weeks: { week_num: number; days: { id: number; week_num: number; day_num: number; title: string | null; prescriptions: Prescription[] }[] }[]
+  weeks: { week_num: number; days: { id: Id; week_num: number; day_num: number; title: string | null; prescriptions: Prescription[] }[] }[]
 }
 
 export interface NextExercise extends Omit<Prescription, 'sets'> {
@@ -134,11 +140,11 @@ export interface NextExercise extends Omit<Prescription, 'sets'> {
 }
 
 export interface NextWorkout {
-  enrollment_id: number
-  program_id: number
+  enrollment_id: Id
+  program_id: Id
   program: string
   weeks_count: number
-  program_day_id: number
+  program_day_id: Id
   week_num: number
   day_num: number
   /** The enrollment's current day (may differ when another day was picked). */
@@ -181,6 +187,8 @@ export interface SessionSet {
   rir: number | null
   set_type: SetType
   notes: string | null
+  target_reps?: string | null
+  target_weight_kg?: number | null
 }
 
 export interface SessionDetail extends Omit<SessionSummary, 'exercises'> {
@@ -207,8 +215,8 @@ export interface WorkoutUpload {
   finished_at: string
   title?: string | null
   program?: string | null
-  enrollment_id?: number | null
-  program_day_id?: number | null
+  enrollment_id?: Id | null
+  program_day_id?: Id | null
   notes?: string | null
   duration_sec?: number | null
   exercises: {
