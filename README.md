@@ -126,7 +126,22 @@ npm run typecheck && npm run lint && npm test
 
 The app uses native modules (`expo-sqlite`, `expo-secure-store`, `react-native-svg`...), so it needs a development or standalone build, not Expo Go. Rebuild after adding a native package or changing `app.json` plugins (for example, this branch added `expo-sqlite`).
 
-Locally (needs the Android SDK and JDK 17, or Xcode for iOS):
+Locally you need the Android SDK (or Xcode for iOS) and a JDK 17+. Without Android Studio, install the command-line SDK in `~/Android/Sdk` (versions from `node_modules/react-native/gradle/libs.versions.toml`):
+
+```sh
+mkdir -p ~/Android/Sdk/cmdline-tools && cd /tmp
+curl -LO https://dl.google.com/android/repository/commandlinetools-linux-9862592_latest.zip
+unzip -q commandlinetools-linux-9862592_latest.zip && mv cmdline-tools ~/Android/Sdk/cmdline-tools/latest
+
+# add to ~/.bashrc
+export ANDROID_HOME=$HOME/Android/Sdk
+export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
+
+yes | sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+```
+
+Phone over USB: enable USB debugging, use a data cable (not charge-only), and set the USB mode to **File transfer** in the phone's notification. On Linux, install `android-udev-rules` and be in the `plugdev` group. `adb devices` must list the phone (accept the "Allow USB debugging?" prompt on the phone), otherwise `expo run:android` reports no device. Over Wi-Fi instead (Android 11+): Developer options → Wireless debugging → Pair with code, then `adb pair <ip:port>` and `adb connect <ip:port>`.
 
 ```sh
 cd mobile
