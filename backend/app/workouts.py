@@ -77,12 +77,13 @@ def save(conn: sqlite3.Connection, workout: dict) -> None:
         _insert(conn, "sessions", [session])
         _insert(conn, "sets", sets)
         exercises.ensure(conn, {s["exercise"] for s in sets})
-        # Only the first upload advances the program: retries and edits must not skip days.
+        # Only the first upload of a program day counts (days may be done in any order):
+        # retries, edits and repeats must not skip days or move TMs twice.
         # The AMRAP sets of that day then move training maxes (option A), once.
         if (
             existing is None
             and session["enrollment_id"] is not None
-            and programs.advance(conn, session["enrollment_id"], session["program_day_id"])
+            and programs.advance(conn, session["enrollment_id"], session["program_day_id"], workout["id"])
         ):
             logged: dict[str, list[dict]] = {}
             for ex in workout.get("exercises") or []:

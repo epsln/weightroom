@@ -171,6 +171,46 @@ def weekly_volume(conn: sqlite3.Connection, weeks: int = 12, today: date | None 
     return out
 
 
+def week_streak(conn: sqlite3.Connection, today: date | None = None, weeks: int = 12) -> dict:
+    """Consecutive ISO weeks with at least one session.
+
+    The current week doesn't break the streak while it's still going: with no session yet
+    this week, the streak counts up to last week.
+    """
+    today = today or date.today()
+    this_monday = today - timedelta(days=today.weekday())
+    active = set()
+    for y, w in conn.execute("SELECT DISTINCT iso_year, iso_week FROM sessions"):
+        active.add(date.fromisocalendar(y, w, 1))
+
+    def run_from(monday: date) -> int:
+        n = 0
+        while monday in active:
+            n += 1
+            monday -= timedelta(weeks=1)
+        return n
+
+    this_week = this_monday in active
+    current = run_from(this_monday if this_week else this_monday - timedelta(weeks=1))
+    best, run, prev = 0, 0, None
+    for m in sorted(active):
+        run = run + 1 if prev is not None and m - prev == timedelta(weeks=1) else 1
+        best = max(best, run)
+        prev = m
+    iso = today.isocalendar()
+    this_week_sessions = conn.execute(
+        "SELECT COUNT(*) FROM sessions WHERE iso_year = ? AND iso_week = ?", (iso.year, iso.week)
+    ).fetchone()[0]
+    recent = [this_monday - timedelta(weeks=i) for i in range(weeks - 1, -1, -1)]
+    return {
+        "current": current,
+        "best": best,
+        "this_week_sessions": this_week_sessions,
+        "this_week_done": this_week,
+        "weeks": [{"week_start": m.isoformat(), "active": m in active} for m in recent],
+    }
+
+
 def lift_history(conn: sqlite3.Connection, lift: str) -> list[dict]:
     rows = conn.execute(
         f"""SELECT {_SET_COLS}, ss.finished_at FROM sets s JOIN sessions ss ON ss.id = s.session_id

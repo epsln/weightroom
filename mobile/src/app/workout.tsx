@@ -10,6 +10,7 @@ import { stopRest } from '@/lib/timer'
 import { doneCount, draftStore, nextStore, toUpload } from '@/lib/workout'
 import { ExerciseCard } from '@/components/ExerciseCard'
 import { RestBar } from '@/components/RestBar'
+import { confirmAbandon } from '@/components/ActiveWorkoutBar'
 import { Button, Field, T, colors, styles } from '@/components/ui'
 
 function Elapsed({ since }: { since: number }) {
@@ -58,19 +59,6 @@ export default function Workout() {
     ])
   }
 
-  const discardWorkout = () =>
-    Alert.alert('Discard workout?', 'All sets from this workout will be lost.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Discard',
-        style: 'destructive',
-        onPress: () => {
-          draftStore.set(null)
-          void stopRest()
-        },
-      },
-    ])
-
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ headerRight: () => <Elapsed since={draft.startedAt} /> }} />
@@ -96,7 +84,7 @@ export default function Workout() {
             maxLength={2000}
           />
           <Button title={`Finish · ${done} sets`} onPress={finish} />
-          <Button variant="danger" title="Discard workout" onPress={discardWorkout} />
+          <Button variant="danger" title="Abandon workout" onPress={() => confirmAbandon()} />
         </ScrollView>
       </KeyboardAvoidingView>
       <RestBar />

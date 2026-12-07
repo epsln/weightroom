@@ -383,3 +383,67 @@ def test_double_trigger_null_accepted(client):  # noqa: F811
     assert r.status_code == 201, r.text
     curl = r.json()["weeks"][0]["days"][0]["prescriptions"][1]
     assert curl["double_trigger"] == "all"
+
+
+def test_days_out_of_order(client):  # noqa: F811
+    client.put(f"/api/training-maxes/{lib_id(client, 'Squat (Barbell)')}", json={"weight_kg": 150})
+    p = client.post("/api/programs", json=program_body()).json()
+    client.post(f"/api/programs/{p['id']}/enroll")
+    days = [d for w in p["weeks"] for d in w["days"]]
+    # Any day of the active program can be resolved.
+    d2 = client.get(f"/api/workouts/next?day_id={days[1]['id']}").json()
+    assert (d2["week_num"], d2["day_num"], d2["completed"]) == (1, 2, False)
+    assert (d2["current_week"], d2["current_day"]) == (1, 1)
+    assert client.get("/api/workouts/next?day_id=999999").status_code == 404
+
+    # Doing day 2 first leaves day 1 as the current day, and marks day 2 done.
+    log(client, "wr-ooo-00000011", d2)
+    nxt = client.get("/api/workouts/next").json()
+    assert (nxt["week_num"], nxt["day_num"]) == (1, 1)
+    e = client.get("/api/enrollments/active").json()
+    assert e["completed_day_ids"] == [days[1]["id"]]
+    assert client.get(f"/api/programs/{p['id']}").json()["enrollment"]["completed_day_ids"] == [days[1]["id"]]
+
+    # Logging day 1 then skips the already done day 2.
+    log(client, "wr-ooo-00000012", nxt)
+    nxt = client.get("/api/workouts/next").json()
+    assert (nxt["week_num"], nxt["day_num"]) == (2, 1)
+
+    # Jump the pointer back; logged days are kept.
+    r = client.put("/api/enrollments/active", json={"week": 1, "day": 2})
+    assert r.status_code == 200 and len(r.json()["completed_day_ids"]) == 2
+    assert client.put("/api/enrollments/active", json={"week": 9, "day": 1}).status_code == 422
+    nxt = client.get("/api/workouts/next").json()
+    assert nxt["completed"] is True
+    # Redoing a done day doesn't advance.
+    log(client, "wr-ooo-00000013", nxt)
+    assert client.get("/api/workouts/next").json()["day_num"] == 2
+
+
+def test_week_streak(conn):
+    from datetime import date
+
+    from app import stats
+
+    conn.execute("DELETE FROM sets")
+    conn.execute("DELETE FROM sessions")
+
+    def add(i, d):
+        iso = d.isocalendar()
+        conn.execute(
+            "INSERT INTO sessions (id, date, finished_at, iso_year, iso_week) VALUES (?, ?, ?, ?, ?)",
+            (f"s{i}", d.isoformat(), f"{d.isoformat()} 10:00:00", iso.year, iso.week),
+        )
+
+    today = date(2030, 1, 16)  # Wednesday
+    for i, d in enumerate([date(2030, 1, 7), date(2030, 1, 1), date(2029, 12, 24),  # 3 weeks running
+                           date(2029, 12, 3), date(2029, 11, 26)]):
+        add(i, d)
+    s = stats.week_streak(conn, today=today, weeks=4)
+    # Nothing this week yet: the streak still counts up to last week.
+    assert (s["current"], s["best"], s["this_week_sessions"], s["this_week_done"]) == (3, 3, 0, False)
+    assert [w["active"] for w in s["weeks"]] == [True, True, True, False]
+    add(9, today)
+    s = stats.week_streak(conn, today=today)
+    assert (s["current"], s["best"], s["this_week_sessions"]) == (4, 4, 1)
+    assert stats.week_streak(conn, today=date(2030, 2, 1))["current"] == 0

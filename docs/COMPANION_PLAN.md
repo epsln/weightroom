@@ -66,7 +66,22 @@ Mobile:
   - Straight sets marked AMRAP now make only the **last** set AMRAP in `set_specs()`.
 - Builder: double trigger chips, an "AMRAP progression" section (Off / Update TM / Increase load, only valid modes shown) with an editable tier table, nSuns presets (T1 1+, T1 bench 8+, T2) and "5/3/1+ (AMRAP updates TM)".
 - Exercise pickers: token search (`lib/search.ts`, "bench barbell" finds "Bench Press (Barbell)"), matches ranked, the program picker caches the library and falls back to `GET /api/exercises` on servers without the library endpoint; "Create new exercise" is listed after the matches.
-- Not done yet: choosing a start week/day in the UI (the API accepts `{week, day}`), on-device testing, showing TM changes after a workout in the app.
+- Not done yet: on-device testing, showing TM changes after a workout in the app.
+
+## Phase 3b – Tabs, free day order, streak, statistics (done)
+
+Backend:
+- **Days in any order (option A):** `programs.advance()` records a day the first time it is logged in an enrollment (`completed_day_ids()` = distinct `sessions.program_day_id` for that enrollment). Logging another day leaves the current ("next") day in place; logging the current day moves it to the next day **not yet done**, and the enrollment finishes when none is left. AMRAP TM rules apply on the first log of a day, whatever the order. Repeats, retries and stale uploads change nothing.
+- `GET /api/workouts/next?day_id=` resolves any day of the active program (404 otherwise) and returns `current_week/current_day/completed`. `PUT /api/enrollments/active {week, day}` moves the next day (logged days kept). Enrollments include `completed_day_ids`.
+- `GET /api/streak?weeks=` (`stats.week_streak`): consecutive ISO weeks with ≥ 1 session (any source). The current week doesn't break the streak until it ends.
+
+Mobile (`src/app/(tabs)/`, JS tabs from `expo-router`; the stack screens stay at the root):
+- **Today** (`index`): streak card (12-week strip, cached in `weightroom.streak`), in-progress workout (resume / abandon), next program day (start, abandon, "Choose another day" → `choose-day` modal), empty workout, upload queue, sign out.
+- **History**: paginated sessions (infinite scroll) with a text filter over loaded sessions.
+- **Statistics**: everything the dashboard shows — PR cards with rep maxes, e1RM (rolling + heaviest + optional per-set), heaviest sets, rep-max curve, SBD total + DOTS, weekly volume, intensity zones, PR timeline, bodyweight (log/delete). Date range chips (3M–All). Charts are hand-rolled with `react-native-svg` (`components/charts.tsx`; touch to inspect, "Open session").
+- **Programs**: list, new, import, link to Training maxes. Program detail: tap a day to start it, make it the next day, or (not enrolled) start the program from it.
+- `ActiveWorkoutBar` above the tab bar while a draft exists; "Abandon" everywhere goes through `confirmAbandon()` / `abandonDraft()`.
+- `react-native-svg` is a native module: a new development/preview build is needed.
 
 ## Phase 4 – Dashboard
 
@@ -76,7 +91,6 @@ Mobile:
 ## Backlog
 
 - Editing a finished workout in the app (the API already supports it).
-- Logging bodyweight from the app (`POST /api/bodyweight` exists).
 - App icon and splash screen (currently Expo defaults).
 - Unit tests for `mobile/src/lib` (queue, `toUpload`, formatting).
 - Decide whether `preview` builds should allow plain HTTP over ZeroTier.

@@ -1,10 +1,11 @@
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
 import { useCallback, useState } from 'react'
-import { Alert, ScrollView, Share, View } from 'react-native'
+import { Alert, Pressable, ScrollView, Share, View } from 'react-native'
 import type { Program } from '@/lib/api'
 import { useApi, useAuth } from '@/lib/auth'
 import { describe } from '@/lib/programs'
 import { nextStore } from '@/lib/workout'
+import { startProgramDay } from '@/components/startDay'
 import { Button, Card, T, colors, styles } from '@/components/ui'
 
 export default function ProgramDetail() {
@@ -40,10 +41,33 @@ export default function ProgramDetail() {
   const enrolled = program.enrollment
 
   const enroll = () =>
-    Alert.alert(`Start ${program.name}?`, 'Any other active program is stopped. You start at week 1, day 1.', [
+    Alert.alert(`Start ${program.name}?`, 'Any other active program is stopped. You start at week 1, day 1 (tap a day to start elsewhere).', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Start', onPress: () => void run(() => api.enroll(program.id)) },
     ])
+  const done = new Set(enrolled?.completed_day_ids ?? [])
+  const dayActions = (d: { id: number; week_num: number; day_num: number }) => {
+    const label = `Week ${d.week_num}, day ${d.day_num}`
+    if (!enrolled) {
+      Alert.alert(label, `Start ${program.name} from this day? Any other active program is stopped.`, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Start here', onPress: () => void run(() => api.enroll(program.id, d.week_num, d.day_num)) },
+      ])
+      return
+    }
+    Alert.alert(label, done.has(d.id) ? 'Already logged in this run.' : undefined, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Make it the next day', onPress: () => void run(() => api.moveEnrollment(d.week_num, d.day_num)) },
+      {
+        text: 'Start workout',
+        onPress: () =>
+          void api.nextWorkout(d.id).then(
+            (day) => day && startProgramDay(day, units, router),
+            (e) => setErr(e instanceof Error ? e.message : String(e)),
+          ),
+      },
+    ])
+  }
   const stop = () =>
     Alert.alert('Stop this program?', 'Logged workouts are kept.', [
       { text: 'Cancel', style: 'cancel' },
@@ -81,8 +105,9 @@ export default function ProgramDetail() {
       {enrolled ? (
         <Card>
           <T style={{ color: colors.ok }}>
-            Active · week {enrolled.current_week}, day {enrolled.current_day}
+            Active · next: week {enrolled.current_week}, day {enrolled.current_day} · {done.size} day(s) logged
           </T>
+          <T small muted>Tap a day to start it or make it the next one.</T>
           <Button variant="ghost" title="Stop program" loading={busy} onPress={stop} />
         </Card>
       ) : (
@@ -95,11 +120,16 @@ export default function ProgramDetail() {
           {w.days.map((d) => {
             const current = enrolled?.current_week === d.week_num && enrolled.current_day === d.day_num
             return (
-              <Card key={d.id} style={current && { borderColor: colors.ok }}>
-                <T style={{ fontWeight: '600' }}>
-                  Day {d.day_num}
-                  {d.title ? ` · ${d.title}` : ''}
-                </T>
+              <Pressable key={d.id} onPress={() => dayActions(d)} disabled={busy}>
+              <Card style={current && { borderColor: colors.accent }}>
+                <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                  <T style={{ fontWeight: '600', flex: 1 }}>
+                    Day {d.day_num}
+                    {d.title ? ` · ${d.title}` : ''}
+                  </T>
+                  {current && <T small style={{ color: colors.accent }}>Next</T>}
+                  {done.has(d.id) && <T small style={{ color: colors.ok }}>✓</T>}
+                </View>
                 {d.prescriptions.map((rx) => (
                   <View key={rx.id}>
                     <T>{rx.exercise}</T>
@@ -110,6 +140,7 @@ export default function ProgramDetail() {
                   </View>
                 ))}
               </Card>
+              </Pressable>
             )
           })}
         </View>

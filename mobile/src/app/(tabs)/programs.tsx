@@ -64,6 +64,7 @@ export default function Programs() {
             <Button title="New program" style={{ flex: 1 }} onPress={() => router.push('/programs/edit')} />
             <Button variant="ghost" title={importing ? 'Cancel' : 'Import'} onPress={() => setImporting((v) => !v)} />
           </View>
+          <Button variant="ghost" title="Training maxes & plate step" onPress={() => router.push('/training-maxes')} />
           {importing && (
             <Card>
               <Field
