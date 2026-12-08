@@ -18,13 +18,15 @@ export interface SaveResult {
 
 function validate(id: string, w: WorkoutUpload) {
   if (!WORKOUT_ID.test(id)) throw new RepoError('Invalid workout id', 422)
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?/.test(w.finished_at)) throw new RepoError('Invalid finished_at', 422)
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(?:[+-]\d{2}:\d{2}|Z)?$/.test(w.finished_at) || Number.isNaN(new Date(w.finished_at).getTime())) throw new RepoError('Invalid finished_at', 422)
   if (!w.exercises.length || w.exercises.length > 50) throw new RepoError('A workout needs 1-50 exercises', 422)
   for (const e of w.exercises) {
     if (!e.name.trim() || e.name.length > 120) throw new RepoError('Invalid exercise name', 422)
     for (const s of e.sets) {
-      if (!(s.weight_kg >= 0 && s.weight_kg <= 1000)) throw new RepoError('Weight must be 0-1000 kg', 422)
+      if (!(Number.isFinite(s.weight_kg) && s.weight_kg >= 0 && s.weight_kg <= 1000)) throw new RepoError('Weight must be 0-1000 kg', 422)
       if (!(Number.isInteger(s.reps) && s.reps >= 1 && s.reps <= 100)) throw new RepoError('Reps must be 1-100', 422)
+      if (s.rpe != null && !(Number.isFinite(s.rpe) && s.rpe >= 1 && s.rpe <= 10)) throw new RepoError('RPE must be 1-10', 422)
+      if (s.rir != null && !(Number.isFinite(s.rir) && s.rir >= 0 && s.rir <= 10)) throw new RepoError('RIR must be 0-10', 422)
     }
   }
 }
@@ -41,7 +43,7 @@ export async function saveWorkout(db: Sql, id: string, w: WorkoutUpload): Promis
   const finishedAt = local.length === 16 ? `${local}:00` : local
   const date = finishedAt.slice(0, 10)
   const iso = isoCalendar(date)
-  const existing = await db.getFirstAsync<{ source: string; revision: number }>('SELECT source, revision FROM sessions WHERE id = ?', [id])
+  const existing = await db.getFirstAsync<{ source: string; revision: number; enrollment_id: string | null; program_day_id: string | null; program: string | null; duration_sec: number | null; upload_destination: string | null }>('SELECT source, revision, enrollment_id, program_day_id, program, duration_sec, upload_destination FROM sessions WHERE id = ?', [id])
   if (existing && existing.source !== SOURCE) throw new RepoError('Session id belongs to a Boostcamp session')
 
   await db.runAsync('DELETE FROM sets WHERE session_id = ?', [id])
@@ -53,14 +55,15 @@ export async function saveWorkout(db: Sql, id: string, w: WorkoutUpload): Promis
       date,
       iso_year: iso.year,
       iso_week: iso.week,
-      program: w.program ?? null,
+      program: existing?.program ?? w.program ?? null,
       title: w.title ?? null,
       source: SOURCE,
-      duration_sec: w.duration_sec ?? null,
+      duration_sec: existing?.duration_sec ?? w.duration_sec ?? null,
       notes: w.notes ?? null,
-      enrollment_id: w.enrollment_id ?? null,
-      program_day_id: w.program_day_id ?? null,
+      enrollment_id: existing?.enrollment_id ?? w.enrollment_id ?? null,
+      program_day_id: existing?.program_day_id ?? w.program_day_id ?? null,
       revision: existing ? existing.revision + 1 : 0,
+      upload_destination: existing?.upload_destination ?? null,
       updated_at: nowIso(),
     },
   ])

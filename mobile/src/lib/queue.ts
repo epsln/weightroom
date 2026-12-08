@@ -14,6 +14,8 @@ export interface PendingUpload {
   lastTriedAt: number | null
   /** Null for legacy entries: never guess which server owns them. */
   destination?: string | null
+  /** Changes whenever the body is replaced; protects edits during in-flight requests. */
+  revision?: number
 }
 
 export interface FlushResult {
@@ -37,7 +39,7 @@ export function createQueue(store: Store<PendingUpload[]>) {
       const old = q.find((p) => p.id === id)
       if (old?.destination && old.destination !== destination) throw new Error('Workout belongs to another server')
       if (old && !old.destination) throw new Error('Assign the destination of the legacy upload before updating it')
-      return [...q.filter((p) => p.id !== id), { id, body, destination, attempts: 0, error: null, lastTriedAt: null }]
+      return [...q.filter((p) => p.id !== id), { id, body, destination, revision: (old?.revision ?? 0) + 1, attempts: 0, error: null, lastTriedAt: null }]
     })
   }
 
@@ -61,6 +63,18 @@ export function createQueue(store: Store<PendingUpload[]>) {
     store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination: normalizeServer(server), error: null } : p)))
   }
 
+  /** Editing a completed workout only uploads to the server that originally owned it. */
+  const replaceUpload = async (id: string, body: WorkoutUpload, destination: string): Promise<void> => {
+    await store.ready
+    store.set((q) => {
+      const old = q.find((p) => p.id === id)
+      if (old && old.destination && old.destination !== destination) throw new Error('Pending upload belongs to a different server')
+      if (old && !old.destination) return q.map((p) => (p.id === id ? { ...p, body, revision: (p.revision ?? 0) + 1, error: 'Assign the original server before uploading this correction' } : p))
+      const item: PendingUpload = { id, body, destination, attempts: 0, lastTriedAt: null, error: null, revision: (old?.revision ?? 0) + 1 }
+      return [...q.filter((p) => p.id !== id), item]
+    })
+  }
+
   /** Upload pending workouts in order. Stops at the first network error. */
   const flush = async (api: Api, server: string, isActive: () => boolean, { retryFailed = false } = {}): Promise<FlushResult> => {
     const destination = normalizeServer(server)
@@ -80,15 +94,17 @@ export function createQueue(store: Store<PendingUpload[]>) {
         if (!isActive()) break
         if (item.destination !== destination) continue
         if (item.error && !retryFailed) continue
+        const current = store.get().find((p) => p.id === item.id)
+        if (!current || current.revision !== item.revision || current.destination !== destination) continue
         try {
           await api.putWorkout(item.id, item.body)
-          discard(item.id)
+          store.set((q) => q.filter((p) => p.id !== item.id || p.revision !== item.revision || p.destination !== destination))
           sent++
         } catch (e) {
           const err = e instanceof ApiError ? e : new ApiError(String(e), 0)
           store.set((q) =>
             q.map((p) =>
-              p.id === item.id && p.destination === destination
+              p.id === item.id && p.revision === item.revision && p.destination === destination
                 ? { ...p, attempts: p.attempts + 1, lastTriedAt: Date.now(), error: err.permanent ? err.message : null }
                 : p,
             ),
@@ -113,7 +129,7 @@ export function createQueue(store: Store<PendingUpload[]>) {
     }
   }
 
-  return { store, enqueue, enqueueIfMissing, discard, assignLegacy, attachDestination, flush }
+  return { store, enqueue, enqueueIfMissing, discard, assignLegacy, attachDestination, replaceUpload, flush }
 }
 
 export type Queue = ReturnType<typeof createQueue>
@@ -121,4 +137,4 @@ export type Queue = ReturnType<typeof createQueue>
 /** The app's queue, persisted to AsyncStorage. */
 export const queue = createQueue(persistedStore<PendingUpload[]>('weightroom.queue', []))
 export const queueStore = queue.store
-export const { enqueue, enqueueIfMissing, discard, assignLegacy, attachDestination, flush } = queue
+export const { enqueue, enqueueIfMissing, discard, assignLegacy, attachDestination, replaceUpload, flush } = queue

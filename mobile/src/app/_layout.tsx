@@ -51,6 +51,7 @@ function RootStack() {
         <Stack.Screen name="workout" options={{ title: 'Workout', gestureEnabled: false }} />
         <Stack.Screen name="exercise-picker" options={{ title: 'Add exercise', presentation: 'modal' }} />
         <Stack.Screen name="session/[id]" options={{ title: 'Session' }} />
+        <Stack.Screen name="edit-session" options={{ title: 'Edit workout' }} />
         <Stack.Screen name="choose-day" options={{ title: 'Choose a day', presentation: 'modal' }} />
         <Stack.Screen name="programs/[id]" options={{ title: 'Program' }} />
         <Stack.Screen name="programs/edit" options={{ title: 'Program builder', gestureEnabled: false }} />
