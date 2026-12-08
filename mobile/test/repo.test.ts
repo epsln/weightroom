@@ -222,3 +222,18 @@ test('backup round trip preserves program progress, history, settings and outbox
   const broken = parseBackup({ ...backup, tables: { ...backup.tables, sets: backup.tables.sets.map((set) => ({ ...set, session_id: 'missing' })) } })
   await assert.rejects(replaceBackup(memoryDb(), broken))
 })
+
+test('custom lift mappings re-tag history and reject ambiguous assignment', async () => {
+  const db = memoryDb()
+  await wk.saveWorkout(db, 'wr-maps-0001', { finished_at: '2027-01-01T18:00:00', exercises: [{ name: 'My Squat', sets: [{ weight_kg: 100, reps: 5 }] }] })
+  assert.equal((await db.getFirstAsync<{ lift: string | null }>('SELECT lift FROM sets WHERE session_id = ?', ['wr-maps-0001']))?.lift, null)
+
+  assert.equal(await prof.updateProfile(db, { lift_map: { squat: ['My Squat'], bench: [], deadlift: [] } }), true)
+  assert.equal((await db.getFirstAsync<{ lift: string | null }>('SELECT lift FROM sets WHERE session_id = ?', ['wr-maps-0001']))?.lift, 'squat')
+
+  // The same exercise cannot count for two lifts, whatever the spelling.
+  await assert.rejects(prof.updateProfile(db, { lift_map: { squat: ['my squat'], bench: ['My Squat'], deadlift: [] } }), /multiple lifts/)
+
+  // A repeated update with the same mapping does not claim a change.
+  assert.equal(await prof.updateProfile(db, { lift_map: { squat: ['My Squat'], bench: [], deadlift: [] } }), false)
+})

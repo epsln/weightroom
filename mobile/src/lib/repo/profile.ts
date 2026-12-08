@@ -95,6 +95,12 @@ export async function updateProfile(db: Sql, patch: ProfilePatch): Promise<boole
   if (patch.dots_formula) fields.dots_formula = patch.dots_formula
   let liftChanged = false
   if (patch.lift_map) {
+    const assigned = new Set<string>()
+    for (const lift of LIFTS) for (const name of patch.lift_map[lift] ?? []) {
+      const normalized = name.trim().toLowerCase()
+      if (assigned.has(normalized)) throw new Error(`Exercise ${name} is assigned to multiple lifts`)
+      assigned.add(normalized)
+    }
     const clean = Object.fromEntries(
       LIFTS.map((l) => [l, [...new Set((patch.lift_map![l] ?? []).map((n) => n.trim()).filter(Boolean))].sort()]),
     )

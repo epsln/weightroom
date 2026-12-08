@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth'
 import { collectBackup, parseBackup, replaceBackup } from '@/lib/backup'
 import { errorMessage, mutate, query, useProfile, useQuery } from '@/lib/local'
 import { queueStore, restoreQueue, suspendUploads, waitForUploads } from '@/lib/queue'
-import { updateProfile } from '@/lib/repo/profile'
+import { defaultLiftMap, updateProfile, type LiftMap } from '@/lib/repo/profile'
 import { scalar } from '@/lib/repo/sql'
 import { importFromServer } from '@/lib/serverImport'
 import { useStore } from '@/lib/store'
@@ -24,6 +24,7 @@ export default function Settings() {
     async (db) => ({
       sessions: (await scalar<number>(db, 'SELECT COUNT(*) FROM sessions')) ?? 0,
       programs: (await scalar<number>(db, 'SELECT COUNT(*) FROM programs')) ?? 0,
+      exercises: (await db.getAllAsync<{ name: string }>('SELECT name FROM exercises ORDER BY name COLLATE NOCASE', [])).map((e) => e.name),
     }),
     [],
   )
@@ -34,6 +35,12 @@ export default function Settings() {
   const setUnits = (units: 'kg' | 'lb') => void mutate((db) => updateProfile(db, { units })).catch((e) => setErr(errorMessage(e)))
   const setDots = (dots_formula: 'm' | 'f') =>
     void mutate((db) => updateProfile(db, { dots_formula })).catch((e) => setErr(errorMessage(e)))
+  const setLift = (name: string, lift: keyof LiftMap | null) => {
+    const next: LiftMap = { squat: [], bench: [], deadlift: [] }
+    for (const kind of ['squat', 'bench', 'deadlift'] as const) next[kind] = profile.lift_map[kind].filter((n) => n.toLowerCase() !== name.toLowerCase())
+    if (lift) next[lift].push(name)
+    void mutate((db) => updateProfile(db, { lift_map: next })).catch((e) => setErr(errorMessage(e)))
+  }
 
   const copy = async () => {
     if (!api) return
@@ -132,6 +139,22 @@ export default function Settings() {
         </T>
         <Button variant="ghost" title="Export full backup" loading={busy} onPress={() => void exportAll()} />
         <Button variant="ghost" title="Restore backup (replace phone data)" loading={busy} onPress={() => void importAll()} />
+      </Card>
+
+      <Card>
+        <T style={styles.h2}>Main lift mappings</T>
+        <T small muted>Choose which local exercises count toward squat, bench and deadlift statistics.</T>
+        {counts?.exercises.map((name) => {
+          const assigned = (['squat', 'bench', 'deadlift'] as const).find((lift) => profile.lift_map[lift].some((n) => n.toLowerCase() === name.toLowerCase()))
+          return <View key={name}>
+            <T>{name}</T>
+            <View style={styles.wrap}>
+              {(['squat', 'bench', 'deadlift'] as const).map((lift) => <Chip key={lift} label={lift} active={assigned === lift} onPress={() => setLift(name, lift)} />)}
+              <Chip label="None" active={!assigned} onPress={() => setLift(name, null)} />
+            </View>
+          </View>
+        })}
+        <Button variant="ghost" title="Restore default mappings" onPress={() => void mutate((db) => updateProfile(db, { lift_map: defaultLiftMap() })).catch((e) => setErr(errorMessage(e)))} />
       </Card>
 
       <Card>
