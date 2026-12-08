@@ -6,7 +6,7 @@ import { isConnectedTo, useAuth } from '@/lib/auth'
 import { fmtDate } from '@/lib/format'
 import { useProfile, useQuery } from '@/lib/local'
 import { summarizeSets } from '@/lib/programs'
-import { assignLegacy, discard, flush, queueStore } from '@/lib/queue'
+import { assignLegacy, discard, flush, queueStore, resumeUpload } from '@/lib/queue'
 import { nextWorkout } from '@/lib/repo/programs'
 import { weekStreak } from '@/lib/repo/stats'
 import { useStore } from '@/lib/store'
@@ -94,12 +94,17 @@ export default function Today() {
             <View key={p.id} style={[styles.row, { justifyContent: 'space-between' }]}>
               <View style={{ flex: 1 }}>
                 <T>{p.body.title ?? 'Workout'} · {fmtDate(p.body.finished_at)}</T>
-                <T small muted>{p.destination ?? 'Legacy upload · destination unknown'} · {p.error ? `Rejected: ${p.error}` : `${p.attempts} attempt(s)`}</T>
+                <T small muted>{p.destination ?? 'Legacy upload · destination unknown'} · {p.paused ? 'Paused after restore' : p.error ? `Rejected: ${p.error}` : `${p.attempts} attempt(s)`}</T>
               </View>
               {!p.destination && session && (
                 <Button variant="ghost" title="Assign server" onPress={() => Alert.alert('Assign legacy upload?', `Only assign this workout if it was originally meant for ${session.server}.`, [
                   { text: 'Cancel', style: 'cancel' },
                   { text: 'Assign', onPress: () => assignLegacy(p.id, session.server) },
+                ])} />
+              )}
+              {p.paused && p.destination && session?.server === p.destination && (
+                <Button variant="ghost" title="Resume" onPress={() => Alert.alert('Resume upload?', `Send this workout to ${p.destination}?`, [
+                  { text: 'Cancel', style: 'cancel' }, { text: 'Resume', onPress: () => resumeUpload(p.id) },
                 ])} />
               )}
               {p.error && (

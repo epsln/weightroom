@@ -1,13 +1,18 @@
+import * as DocumentPicker from 'expo-document-picker'
+import { File, Paths } from 'expo-file-system'
 import { useRouter } from 'expo-router'
+import * as Sharing from 'expo-sharing'
 import { useState } from 'react'
 import { Alert, ScrollView, View } from 'react-native'
 import { useAuth } from '@/lib/auth'
-import { errorMessage, mutate, useProfile, useQuery } from '@/lib/local'
-import { queueStore } from '@/lib/queue'
+import { collectBackup, parseBackup, replaceBackup } from '@/lib/backup'
+import { errorMessage, mutate, query, useProfile, useQuery } from '@/lib/local'
+import { queueStore, restoreQueue, suspendUploads, waitForUploads } from '@/lib/queue'
 import { updateProfile } from '@/lib/repo/profile'
 import { scalar } from '@/lib/repo/sql'
 import { importFromServer } from '@/lib/serverImport'
 import { useStore } from '@/lib/store'
+import { draftStore } from '@/lib/workout'
 import { Button, Card, Chip, T, styles } from '@/components/ui'
 
 export default function Settings() {
@@ -49,6 +54,50 @@ export default function Settings() {
     }
   }
 
+  const exportAll = async () => {
+    setBusy(true)
+    setErr(undefined)
+    try {
+      await Promise.all([draftStore.ready, queueStore.ready])
+      const backup = await query((db) => collectBackup(db, draftStore.get(), queueStore.get()))
+      const file = new File(Paths.cache, `weightroom-backup-${backup.created_at.slice(0, 10)}.json`)
+      await file.write(JSON.stringify(backup))
+      await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: 'Save Weightroom backup' })
+    } catch (e) { setErr(errorMessage(e)) }
+    finally { setBusy(false) }
+  }
+
+  const importAll = async () => {
+    setBusy(true)
+    setErr(undefined)
+    try {
+      const pick = await DocumentPicker.getDocumentAsync({ type: 'application/json', copyToCacheDirectory: true })
+      if (pick.canceled) return
+      const file = new File(pick.assets[0].uri)
+      const backup = parseBackup(JSON.parse(await file.text()))
+      Alert.alert('Replace phone data?', `Backup from ${backup.created_at.slice(0, 10)}: ${backup.tables.sessions.length} workouts and ${backup.tables.programs.length} programs. All current phone data, including the active draft and pending uploads, will be replaced. Server sign-in is kept; restored uploads will be paused until you resume them.`, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Replace', style: 'destructive', onPress: () => {
+          setBusy(true)
+          suspendUploads()
+          void waitForUploads().then(() => mutate(async (db) => {
+            await replaceBackup(db, backup)
+            // Stash non-SQLite state in the same commit for recovery if the app stops mid-restore.
+            await db.runAsync('INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)', ['backup_restore_state', JSON.stringify({ draft: backup.draft, queue: backup.queue })])
+          })).then(async () => {
+            await draftStore.ready
+            await queueStore.ready
+            draftStore.set(backup.draft)
+            await restoreQueue(backup.queue)
+            await mutate((db) => db.runAsync('DELETE FROM sync_state WHERE key = ?', ['backup_restore_state']).then(() => undefined))
+            Alert.alert('Restored', 'Your backup is now on this phone. Resume any pending uploads from Today after confirming their server.')
+          }).catch((e) => setErr(errorMessage(e))).finally(() => setBusy(false))
+        } },
+      ])
+    } catch (e) { setErr(errorMessage(e)) }
+    finally { setBusy(false) }
+  }
+
   const disconnect = () =>
     Alert.alert(
       'Disconnect from the server?',
@@ -81,6 +130,8 @@ export default function Settings() {
         <T small muted>
           {counts ? `${counts.sessions} workout(s) · ${counts.programs} program(s)` : '…'}
         </T>
+        <Button variant="ghost" title="Export full backup" loading={busy} onPress={() => void exportAll()} />
+        <Button variant="ghost" title="Restore backup (replace phone data)" loading={busy} onPress={() => void importAll()} />
       </Card>
 
       <Card>

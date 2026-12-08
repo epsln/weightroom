@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { collectBackup, parseBackup, replaceBackup } from '../src/lib/backup'
 import * as ex from '../src/lib/repo/exercises'
 import * as pg from '../src/lib/repo/programs'
 import * as prof from '../src/lib/repo/profile'
@@ -197,4 +198,27 @@ test('workout edits do not advance the program twice', async () => {
   await assert.rejects(wk.saveWorkout(db, 'bad id', body))
   assert.equal(await wk.deleteWorkout(db, 'wr-aaaaaaaa-1'), true)
   assert.equal((await st.listSessions(db)).total, 0)
+})
+
+test('backup round trip preserves program progress, history, settings and outbox', async () => {
+  const source = memoryDb()
+  const rx = { exercise: 'Squat', sets_count: 1, rep_min: 5, progression_type: 'rpe', target_rpe: 8 }
+  const id = await pg.saveProgram(source, { name: 'Backup', weeks: [{ days: [{ prescriptions: [rx] }, { prescriptions: [rx] }] }] })
+  await prof.updateProfile(source, { units: 'lb', name: 'Alex' })
+  const enrollment = await pg.enroll(source, id)
+  await wk.saveWorkout(source, 'wr-backup-1234', { finished_at: '2027-01-01T18:00:00', enrollment_id: enrollment.id, program_day_id: (await pg.nextWorkout(source))!.program_day_id, exercises: [{ name: 'Squat', sets: [{ weight_kg: 100, reps: 5 }] }] })
+  await st.setBodyweight(source, '2027-01-01', 80)
+  const backup = parseBackup(JSON.parse(JSON.stringify(await collectBackup(source, null, []))))
+  const restored = memoryDb()
+  await replaceBackup(restored, backup)
+  assert.deepEqual((await pg.getProgram(restored, id))?.weeks, (await pg.getProgram(source, id))?.weeks)
+  assert.equal((await pg.nextWorkout(restored))?.program_day_id, (await pg.nextWorkout(source))?.program_day_id)
+  assert.deepEqual(await st.sessionDetail(restored, 'wr-backup-1234'), await st.sessionDetail(source, 'wr-backup-1234'))
+  assert.deepEqual(await prof.getProfile(restored), await prof.getProfile(source))
+  assert.deepEqual(await st.listBodyweight(restored), await st.listBodyweight(source))
+  assert.equal((await collectBackup(restored, null, [])).tables.outbox.length, backup.tables.outbox.length)
+  assert.ok((await collectBackup(restored, null, [])).tables.outbox.every((row) => row.failed === 1))
+  assert.throws(() => parseBackup({ ...backup, schema: 99 }), /Unsupported/)
+  const broken = parseBackup({ ...backup, tables: { ...backup.tables, sets: backup.tables.sets.map((set) => ({ ...set, session_id: 'missing' })) } })
+  await assert.rejects(replaceBackup(memoryDb(), broken))
 })
