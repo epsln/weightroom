@@ -26,7 +26,8 @@ export default function Server() {
       const r = await importFromServer(api, setProgress)
       Alert.alert(
         'Connected',
-        `Copied to this phone: ${r.sessions} workout(s), ${r.programs} program(s), ${r.trainingMaxes} training max(es), ${r.bodyweight} bodyweight entr${r.bodyweight === 1 ? 'y' : 'ies'}.`,
+        `Copied to this phone: ${r.sessions} workout(s), ${r.programs} program(s), ${r.trainingMaxes} training max(es), ${r.bodyweight} bodyweight entr${r.bodyweight === 1 ? 'y' : 'ies'}.` +
+          (r.unsupported.length ? `\nNot available on this server: ${r.unsupported.join(', ')}.` : ''),
       )
       router.back()
     } catch (e) {

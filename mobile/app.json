@@ -9,10 +9,12 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": false,
+      "buildNumber": "1",
       "bundleIdentifier": "io.github.epsln.weightroom"
     },
     "android": {
       "package": "io.github.epsln.weightroom",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#0f1115",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -31,6 +33,7 @@
         }
       ],
       "./plugins/withUserCertificates",
+      "./plugins/withReleaseSigning",
       "expo-sqlite"
     ],
     "experiments": {

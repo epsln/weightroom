@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -88,9 +90,35 @@ export function Chip({ label, active, onPress }: { label: string; active?: boole
   )
 }
 
+/** A modal list of choices, with a Cancel row. Android's Alert caps buttons at three. */
+export function ChoiceSheet({ title, options, onPick, onClose }: { title: string; options: readonly string[]; onPick: (index: number) => void; onClose: () => void }) {
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Dismiss options">
+        <Pressable style={styles.sheet} onPress={(event) => event.stopPropagation()}>
+          <T style={styles.h2}>{title}</T>
+          <ScrollView style={{ maxHeight: 420 }}>
+            {options.map((label, i) => (
+              <Pressable key={`${i}-${label}`} accessibilityRole="button" onPress={() => onPick(i)} style={styles.choice}>
+                <T>{label}</T>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <Pressable accessibilityRole="button" onPress={onClose} style={styles.choice}>
+            <T muted>Cancel</T>
+          </Pressable>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  )
+}
+
 export const styles = StyleSheet.create({
   chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6 },
   chipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+  backdrop: { flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 24 },
+  sheet: { backgroundColor: colors.panel, borderRadius: 16, padding: 16, gap: 8 },
+  choice: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 16, gap: 14 },

@@ -181,6 +181,8 @@ CREATE TABLE sync_state (
 
 INSERT INTO profile (id, updated_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
 `,
+  // 2: original upload destination survives after the pending queue entry is sent.
+  `ALTER TABLE sessions ADD COLUMN upload_destination TEXT NULL;`,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length

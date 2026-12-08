@@ -32,7 +32,7 @@ import {
   type SetRowDraft,
 } from '@/lib/programs'
 import { exercisePick, presetPick } from '@/lib/pickers'
-import { Button, Card, Chip, Field, T, colors, styles } from '@/components/ui'
+import { Button, Card, Chip, ChoiceSheet, Field, T, colors, styles } from '@/components/ui'
 
 const opt = <V,>(v: V | null): V[] => (v ? [v] : [])
 const TYPE_CYCLE: SetType[] = ['working', 'amrap', 'dropset']
@@ -49,6 +49,7 @@ export default function ProgramBuilder() {
   const [day, setDay] = useState(0)
   const [err, setErr] = useState<string>()
   const [saving, setSaving] = useState(false)
+  const [placement, setPlacement] = useState<'week' | 'day' | null>(null)
 
   useEffect(() => {
     if (!profile.loaded) return
@@ -105,6 +106,40 @@ export default function ProgramBuilder() {
     setWeekDays((ds) => [...ds.slice(0, di + 1), copy ? cloneDays([current])[0] : newDay(), ...ds.slice(di + 1)])
     setDay(di + 1)
   }
+  const moveWeek = (delta: -1 | 1) => {
+    const destination = wi + delta
+    set((p) => {
+      const weeks = [...p.weeks]
+      ;[weeks[wi], weeks[destination]] = [weeks[destination], weeks[wi]]
+      return { ...p, weeks }
+    })
+    setWeek(destination)
+  }
+  const placeWeek = (destination: number) => {
+    set((p) => {
+      const weeks = [...p.weeks]
+      weeks.splice(destination, 0, weeks.splice(wi, 1)[0])
+      return { ...p, weeks }
+    })
+    setWeek(destination)
+  }
+  const placeDay = (destination: number) => {
+    setWeekDays((ds) => {
+      const next = [...ds]
+      next.splice(destination, 0, next.splice(di, 1)[0])
+      return next
+    })
+    setDay(destination)
+  }
+  const moveDay = (delta: -1 | 1) => {
+    const destination = di + delta
+    setWeekDays((ds) => {
+      const next = [...ds]
+      ;[next[di], next[destination]] = [next[destination], next[di]]
+      return next
+    })
+    setDay(destination)
+  }
   const removeDay = () =>
     Alert.alert(`Remove day ${di + 1}?`, undefined, [
       { text: 'Cancel', style: 'cancel' },
@@ -143,7 +178,7 @@ export default function ProgramBuilder() {
     setSaving(true)
     setErr(undefined)
     try {
-      const saved = await mutate((db) => saveProgram(db, body, id || undefined))
+      const saved = await mutate((db) => saveProgram(db, body, id || undefined, draft.weeks.map((w) => w.days.map((d) => d.id))))
       if (id) router.back()
       else router.replace({ pathname: '/programs/[id]', params: { id: saved } })
     } catch (e) {
@@ -161,6 +196,18 @@ export default function ProgramBuilder() {
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.screen}>
+      {placement && (
+        <ChoiceSheet
+          title={`Move ${placement} to position`}
+          options={Array.from({ length: placement === 'week' ? draft.weeks.length : days.length }, (_, position) => String(position + 1))}
+          onPick={(position) => {
+            if (placement === 'week') placeWeek(position)
+            else placeDay(position)
+            setPlacement(null)
+          }}
+          onClose={() => setPlacement(null)}
+        />
+      )}
       <Stack.Screen
         options={{
           title: id ? 'Edit program' : 'New program',
@@ -182,6 +229,9 @@ export default function ProgramBuilder() {
           </ScrollView>
           <View style={styles.row}>
             <SmallAction label={`Copy W${wi + 1}`} onPress={() => addWeek(true)} />
+            {wi > 0 && <SmallAction label="Move week left" onPress={() => moveWeek(-1)} />}
+            {wi < draft.weeks.length - 1 && <SmallAction label="Move week right" onPress={() => moveWeek(1)} />}
+            {draft.weeks.length > 2 && <SmallAction label="Place week…" onPress={() => setPlacement('week')} />}
             {draft.weeks.length > 1 && <SmallAction label="Remove week" danger onPress={removeWeek} />}
           </View>
         </View>
@@ -196,6 +246,9 @@ export default function ProgramBuilder() {
           </ScrollView>
           <View style={styles.row}>
             <SmallAction label="Duplicate day" onPress={() => addDay(true)} />
+            {di > 0 && <SmallAction label="Move day left" onPress={() => moveDay(-1)} />}
+            {di < days.length - 1 && <SmallAction label="Move day right" onPress={() => moveDay(1)} />}
+            {days.length > 2 && <SmallAction label="Place day…" onPress={() => setPlacement('day')} />}
             {days.length > 1 && <SmallAction label="Remove day" danger onPress={removeDay} />}
           </View>
         </View>
@@ -368,6 +421,7 @@ function RxEditor({ rx, units, tm, first, last, onChange, onMove, onSwap, onPres
         <Num label="Rest (s)" value={rx.restSec} onChange={(restSec) => upd({ restSec })} />
         <View style={{ flex: 2 }} />
       </View>
+      <Field label="Exercise notes" value={rx.notes} onChangeText={(notes) => upd({ notes })} multiline maxLength={500} />
       {usesTm && !tm && rx.exercise.trim() !== '' && (
         <T small style={{ color: colors.warn }}>No training max for this exercise yet. Set one before starting the program.</T>
       )}

@@ -2,11 +2,11 @@ import { useRouter } from 'expo-router'
 import { useEffect } from 'react'
 import { Alert, AppState, ScrollView, StyleSheet, Text, View } from 'react-native'
 import type { Streak } from '@/lib/api'
-import { useAuth } from '@/lib/auth'
+import { isConnectedTo, useAuth } from '@/lib/auth'
 import { fmtDate } from '@/lib/format'
 import { useProfile, useQuery } from '@/lib/local'
 import { summarizeSets } from '@/lib/programs'
-import { discard, flush, queueStore } from '@/lib/queue'
+import { assignLegacy, discard, flush, queueStore, resumeUpload } from '@/lib/queue'
 import { nextWorkout } from '@/lib/repo/programs'
 import { weekStreak } from '@/lib/repo/stats'
 import { useStore } from '@/lib/store'
@@ -26,11 +26,12 @@ export default function Today() {
 
   // Uploads to the server, when one is connected.
   useEffect(() => {
-    if (!api) return
-    void flush(api)
-    const sub = AppState.addEventListener('change', (s) => s === 'active' && void flush(api))
+    if (!api || !session) return
+    const upload = () => void flush(api, session.server, () => isConnectedTo(session.server))
+    upload()
+    const sub = AppState.addEventListener('change', (s) => s === 'active' && upload())
     return () => sub.remove()
-  }, [api])
+  }, [api, session])
 
   const startEmpty = () => {
     if (!draft) draftStore.set(newDraft(units))
@@ -85,16 +86,27 @@ export default function Today() {
         <Button variant={next ? 'ghost' : 'primary'} title={next ? 'Start empty workout' : 'Start workout'} onPress={startEmpty} />
       )}
 
-      {api && queue.length > 0 && (
+      {queue.length > 0 && (
         <Card>
           <T style={styles.h2}>Waiting to upload</T>
-          <T small muted>Saved on this phone; they will reach {session?.server} when it is reachable.</T>
+          <T small muted>Saved on this phone. Uploads are sent only to their original server.</T>
           {queue.map((p) => (
             <View key={p.id} style={[styles.row, { justifyContent: 'space-between' }]}>
               <View style={{ flex: 1 }}>
                 <T>{p.body.title ?? 'Workout'} · {fmtDate(p.body.finished_at)}</T>
-                <T small muted>{p.error ? `Rejected: ${p.error}` : `${p.attempts} attempt(s)`}</T>
+                <T small muted>{p.destination ?? 'Legacy upload · destination unknown'} · {p.paused ? 'Paused after restore' : p.error ? `Rejected: ${p.error}` : `${p.attempts} attempt(s)`}</T>
               </View>
+              {!p.destination && session && (
+                <Button variant="ghost" title="Assign server" onPress={() => Alert.alert('Assign legacy upload?', `Only assign this workout if it was originally meant for ${session.server}.`, [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Assign', onPress: () => assignLegacy(p.id, session.server) },
+                ])} />
+              )}
+              {p.paused && p.destination && session?.server === p.destination && (
+                <Button variant="ghost" title="Resume" onPress={() => Alert.alert('Resume upload?', `Send this workout to ${p.destination}?`, [
+                  { text: 'Cancel', style: 'cancel' }, { text: 'Resume', onPress: () => resumeUpload(p.id) },
+                ])} />
+              )}
               {p.error && (
                 <Button
                   variant="ghost"
@@ -109,7 +121,7 @@ export default function Today() {
               )}
             </View>
           ))}
-          <Button variant="ghost" title="Retry now" onPress={() => void flush(api, { retryFailed: true })} />
+          {api && session && <Button variant="ghost" title="Retry now" onPress={() => void flush(api, session.server, () => isConnectedTo(session.server), { retryFailed: true })} />}
         </Card>
       )}
 

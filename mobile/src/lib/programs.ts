@@ -110,6 +110,7 @@ export interface RxDraft {
   amrapMode: 'off' | 'tm' | 'load'
   tiers: TierDraft[]
   restSec: string
+  notes: string
 }
 
 export interface TierDraft {
@@ -141,6 +142,7 @@ export function amrapModes(r: RxDraft): ('tm' | 'load')[] {
 
 export interface DayDraft {
   key: string
+  id?: string
   title: string
   rx: RxDraft[]
 }
@@ -157,6 +159,7 @@ export function newRx(exercise = '', units: Units = 'kg'): RxDraft {
   return {
     key: key(), exercise, mode: 'straight', sets: '3', repMin: '5', repMax: '', setType: 'working',
     progression: 'rpe', value: '8', doubleTrigger: 'all', rows: [], amrapMode: 'off', tiers: defaultTiers(units), restSec: '180',
+    notes: '',
   }
 }
 
@@ -169,6 +172,7 @@ export function cloneDays(days: DayDraft[]): DayDraft[] {
   return days.map((d) => ({
     ...d,
     key: key(),
+    id: undefined,
     rx: d.rx.map((r) => ({ ...r, key: key(), rows: r.rows.map((x) => ({ ...x, key: key() })), tiers: r.tiers.map((t) => ({ ...t, key: key() })) })),
   }))
 }
@@ -278,11 +282,13 @@ export function fromProgram(p: Program, units: Units): ProgramDraft {
       key: key(),
       days: w.days.map((d) => ({
         key: key(),
+        id: d.id,
         title: d.title ?? '',
         rx: d.prescriptions.map((r): RxDraft => {
           const base: RxDraft = {
             ...newRx(r.exercise, units),
             restSec: r.rest_sec != null ? String(r.rest_sec) : '',
+            notes: r.notes ?? '',
             doubleTrigger: r.double_trigger ?? 'all',
             amrapMode: r.amrap_rule?.mode ?? 'off',
             tiers: r.amrap_rule
@@ -389,7 +395,7 @@ export function toInput(d: ProgramDraft, units: Units): ProgramInput | string {
           if (typeof tiers === 'string') return `${where}, ${name}: ${tiers}`
           amrap_rule = { mode: r.amrapMode, tiers }
         }
-        const common = { exercise: name, rest_sec: rest != null ? Math.round(rest) : null, amrap_rule }
+        const common = { exercise: name, rest_sec: rest != null ? Math.round(rest) : null, notes: r.notes || null, amrap_rule }
         if (r.mode === 'custom') {
           if (!r.rows.length) return `${where}, ${name}: add at least one set.`
           const sets: PrescriptionSet[] = []

@@ -12,58 +12,36 @@ import { idFor, seed, writeTrainingMax } from './repo/exercises'
 import { activeEnrollment, enroll, saveProgram } from './repo/programs'
 import { updateProfile } from './repo/profile'
 import { insert, nowIso, scalar } from './repo/sql'
-import type { BodyweightEntry, Profile, ProgramInput, ProgramSummary, SessionDetail, SessionSummary, TrainingMax } from './types'
+import { fetchServerData } from './serverFetch'
 
 export interface ImportResult {
   sessions: number
   programs: number
   trainingMaxes: number
   bodyweight: number
+  /** Categories the connected server does not provide (an older Weightroom server). */
+  unsupported: string[]
 }
 
-const PAGE = 100
-
 export async function importFromServer(api: Api, progress?: (msg: string) => void): Promise<ImportResult> {
-  progress?.('Reading profile…')
-  const profile: Profile = await api.profile()
-
-  progress?.('Reading history…')
-  const summaries: SessionSummary[] = []
-  for (let offset = 0; ; offset += PAGE) {
-    const page = await api.sessions(PAGE, offset)
-    summaries.push(...page.items)
-    if (page.items.length < PAGE || summaries.length >= page.total) break
-  }
   const known = new Set(await query(async (db) => (await db.getAllAsync<{ id: string }>('SELECT id FROM sessions', [])).map((r) => r.id)))
-  const todo = summaries.filter((s) => !known.has(s.id))
-  const details: (SessionDetail & { finished_at: string })[] = []
-  for (const [i, s] of todo.entries()) {
-    if (i % 10 === 0) progress?.(`Downloading workouts ${i + 1}-${Math.min(i + 10, todo.length)} of ${todo.length}…`)
-    details.push({ ...(await api.session(s.id)), finished_at: s.finished_at })
-  }
-
-  progress?.('Reading programs…')
-  const bodyweight: BodyweightEntry[] = await api.bodyweight().catch(() => [])
-  const tms: TrainingMax[] = await api.trainingMaxes().catch(() => [])
-  const programs: ProgramSummary[] = await api.programs().catch(() => [])
-  const exports: { summary: ProgramSummary; body: ProgramInput }[] = []
-  for (const p of programs) exports.push({ summary: p, body: await api.exportProgram(p.id) })
+  const data = await fetchServerData(api, known, progress)
 
   progress?.('Saving on the phone…')
   return mutate(async (db) => {
     // Imported data came from the server: nothing to send back.
     const seqBefore = (await scalar<number>(db, 'SELECT COALESCE(MAX(seq), 0) FROM outbox')) ?? 0
-    const result: ImportResult = { sessions: 0, programs: 0, trainingMaxes: 0, bodyweight: 0 }
+    const result: ImportResult = { sessions: 0, programs: 0, trainingMaxes: 0, bodyweight: 0, unsupported: data.unsupported }
 
     const local = await db.getFirstAsync<{ onboarded_at: string | null }>('SELECT onboarded_at FROM profile WHERE id = 1', [])
     await updateProfile(db, {
-      ...(local?.onboarded_at ? {} : { units: profile.units, name: profile.name }),
-      plate_step_kg: profile.plate_step_kg,
-      ...(profile.dots_formula ? { dots_formula: profile.dots_formula } : {}),
-      ...(profile.lift_map ? { lift_map: profile.lift_map } : {}),
+      ...(local?.onboarded_at ? {} : { units: data.profile.units, name: data.profile.name }),
+      plate_step_kg: data.profile.plate_step_kg,
+      ...(data.profile.dots_formula ? { dots_formula: data.profile.dots_formula } : {}),
+      ...(data.profile.lift_map ? { lift_map: data.profile.lift_map } : {}),
     })
 
-    for (const d of details) {
+    for (const d of data.sessions) {
       const iso = isoCalendar(d.date)
       await insert(db, 'sessions', [
         {
@@ -107,12 +85,12 @@ export async function importFromServer(api: Api, progress?: (msg: string) => voi
     }
     await seed(db)
 
-    for (const b of bodyweight) {
+    for (const b of data.bodyweight) {
       const r = await db.runAsync('INSERT OR IGNORE INTO bodyweight (date, kg, updated_at) VALUES (?, ?, ?)', [b.date, b.kg, nowIso()])
       result.bodyweight += r.changes
     }
 
-    for (const t of tms) {
+    for (const t of data.trainingMaxes) {
       const id = (await idFor(db, t.exercise, true))!
       if ((await scalar(db, 'SELECT 1 FROM training_maxes WHERE exercise_id = ?', [id])) == null) {
         await writeTrainingMax(db, id, t.weight_kg)
@@ -121,7 +99,7 @@ export async function importFromServer(api: Api, progress?: (msg: string) => voi
     }
 
     let toEnroll: { id: string; week: number; day: number } | null = null
-    for (const { summary, body } of exports) {
+    for (const { summary, body } of data.programs) {
       const serverId = Number(summary.id)
       const existing = await scalar<string>(db, 'SELECT id FROM programs WHERE server_id = ?', [serverId])
       const id = existing ?? (await saveProgram(db, body))

@@ -139,6 +139,19 @@ npx eas-cli@latest build -p android --profile preview       # standalone APK, no
 
 Open the build link on the phone to install the APK. Rebuild only when native config changes (`app.json` plugins, new native packages); JS changes reload from `npx expo start`.
 
+### Signed Android release APKs
+
+The **Android APK** Actions workflow can be run manually with a version such as `0.2.0` for device testing. A merged `release/X.Y.Z` or `hotfix/X.Y.Z` PR invokes the same build before publishing the release; its `weightroom-X.Y.Z.apk` is attached to the GitHub release. Android versionCode uses `major × 1000000 + minor × 1000 + patch` (minor and patch must each be below 1000). Do not reuse a version for a different build that users need to install over an existing one.
+
+Create a persistent signing key **once** on a trusted machine, then back up the `.jks`, alias and passwords offline. Losing them prevents in-place updates of APKs signed with this key:
+
+```sh
+keytool -genkeypair -v -keystore weightroom-release.jks -alias weightroom -keyalg RSA -keysize 4096 -validity 10000
+base64 -w 0 weightroom-release.jks # copy output into GitHub Actions secret; do not commit it
+```
+
+Configure the repository Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. The build fails if any is missing. Release builds generated locally can use `WEIGHTROOM_KEYSTORE` (absolute file path), `WEIGHTROOM_STORE_PASSWORD`, `WEIGHTROOM_KEY_ALIAS`, and `WEIGHTROOM_KEY_PASSWORD`. A development/preview build signed by Expo or a debug key **cannot** update a release-key-signed APK in place; install the first release-key-signed APK, then test updating with a higher versionCode signed by that same key (`adb install -r weightroom-X.Y.Z.apk`). Check the installed version under **Settings → About**.
+
 Use a development or preview build rather than Expo Go: Expo Go doesn't apply the app's config plugins, so it won't trust Caddy's internal CA on Android. With `WEIGHTROOM_TLS=internal`, install Caddy's root certificate on the phone first, otherwise HTTPS requests fail. Android: install it as a CA certificate (the app's `plugins/withUserCertificates.js` makes it trust user CAs; release builds refuse plain HTTP). iOS: install the profile, then enable it under Settings → General → About → Certificate Trust Settings.
 
 ## Branching and releases

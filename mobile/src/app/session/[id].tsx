@@ -56,6 +56,7 @@ export default function Session() {
         </Card>
       ))}
       {detail.source === 'companion' && <Button variant="danger" title="Delete workout" onPress={remove} />}
+      {detail.source === 'companion' && <Button variant="ghost" title="Edit workout" onPress={() => router.push({ pathname: '/edit-session', params: { id } })} />}
     </ScrollView>
   )
 }
