@@ -36,7 +36,11 @@ export default function Settings() {
     setErr(undefined)
     try {
       const r = await importFromServer(api, setProgress)
-      Alert.alert('Done', `New on this phone: ${r.sessions} workout(s), ${r.programs} program(s), ${r.trainingMaxes} training max(es).`)
+      Alert.alert(
+        'Done',
+        `New on this phone: ${r.sessions} workout(s), ${r.programs} program(s), ${r.trainingMaxes} training max(es).` +
+          (r.unsupported.length ? `\nNot available on this server: ${r.unsupported.join(', ')}.` : ''),
+      )
     } catch (e) {
       setErr(errorMessage(e))
     } finally {
