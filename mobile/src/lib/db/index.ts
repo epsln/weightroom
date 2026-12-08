@@ -30,9 +30,14 @@ let opening: Promise<Db> | null = null
 export function getDb(): Promise<Db> {
   opening ??= (async () => {
     const db = await SQLite.openDatabaseAsync(NAME)
-    await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
-    await migrate(db)
-    return db
+    try {
+      await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+      await migrate(db)
+      return db
+    } catch (e) {
+      await db.closeAsync()
+      throw e
+    }
   })().catch((e) => {
     opening = null
     throw e

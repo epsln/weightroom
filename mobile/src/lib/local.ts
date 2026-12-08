@@ -74,7 +74,7 @@ export function useQuery<T>(fn: (db: Sql) => Promise<T>, deps: DependencyList): 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
   const reload = useCallback(() => setNonce((n) => n + 1), [])
-  return { data: state.data, error: state.error, loading: state.key !== key, reload }
+  return { data: state.data, error: state.key === key ? state.error : null, loading: state.key !== key, reload }
 }
 
 export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -88,8 +88,8 @@ const DEFAULT_PROFILE: LocalProfile = {
   onboarded: false,
 }
 
-/** The local profile; defaults while loading (`loaded` false). */
-export function useProfile(): LocalProfile & { loaded: boolean } {
-  const { data } = useQuery(getProfile, [])
-  return data ? { ...data, loaded: true } : { ...DEFAULT_PROFILE, loaded: false }
+/** The local profile; startup errors are visible even when no profile has loaded yet. */
+export function useProfile(): LocalProfile & { loaded: boolean; loading: boolean; error: string | null; retry: () => void } {
+  const { data, error, loading, reload } = useQuery(getProfile, [])
+  return { ...(data ?? DEFAULT_PROFILE), loaded: data != null, loading, error, retry: reload }
 }

@@ -5,7 +5,7 @@ import { View } from 'react-native'
 import { AuthProvider } from '@/lib/auth'
 import { useProfile } from '@/lib/local'
 import { importLegacyQueue } from '@/lib/migrateLegacy'
-import { T, colors, styles } from '@/components/ui'
+import { Button, T, colors, styles } from '@/components/ui'
 
 export default function RootLayout() {
   return (
@@ -22,6 +22,15 @@ function RootStack() {
     void importLegacyQueue().catch(() => {})
   }, [])
   // Everything lives on the phone: wait for the local database, not for a server.
+  if (profile.error) {
+    return (
+      <View style={[styles.screen, styles.content, { justifyContent: 'center' }]}>
+        <T style={styles.h2}>Could not open your data</T>
+        <T style={styles.error}>{profile.error}</T>
+        <Button title="Retry" onPress={profile.retry} />
+      </View>
+    )
+  }
   if (!profile.loaded) {
     return (
       <View style={[styles.screen, styles.content, { justifyContent: 'center' }]}>
