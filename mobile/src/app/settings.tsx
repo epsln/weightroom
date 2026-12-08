@@ -1,3 +1,4 @@
+import * as Application from 'expo-application'
 import * as DocumentPicker from 'expo-document-picker'
 import { File, Paths } from 'expo-file-system'
 import { useRouter } from 'expo-router'
@@ -177,6 +178,13 @@ export default function Settings() {
         )}
         {progress && <T small muted>{progress}</T>}
         {err && <T style={styles.error}>{err}</T>}
+      </Card>
+      <Card>
+        <T style={styles.h2}>About</T>
+        <T small muted>
+          {Application.nativeApplicationVersion ? `Version ${Application.nativeApplicationVersion}` : 'Development build'}
+          {Application.nativeBuildVersion ? ` · Build ${Application.nativeBuildVersion}` : ''}
+        </T>
       </Card>
     </ScrollView>
   )
