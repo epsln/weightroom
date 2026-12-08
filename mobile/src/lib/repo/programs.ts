@@ -210,9 +210,16 @@ export function validateProgram(raw: unknown): ProgramIn {
 // --- CRUD -----------------------------------------------------------------------------
 
 /** Create (id undefined) or fully replace a program. Returns its id. */
-export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unknown, programId?: Id): Promise<Id> {
+export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unknown, programId?: Id, dayIds?: (Id | undefined)[][]): Promise<Id> {
   const body = validateProgram(input)
+  if (dayIds && (dayIds.length !== body.weeks.length || dayIds.some((w, i) => w.length !== body.weeks[i].days.length))) bad('Invalid day identity layout')
   const now = nowIso()
+  if (programId != null && dayIds) {
+    const knownRows = await db.getAllAsync<{ id: Id }>('SELECT id FROM program_days WHERE program_id = ?', [programId])
+    const knownIds = new Set(knownRows.map((r) => r.id))
+    const ids = dayIds.flat().filter((id): id is Id => id != null)
+    if (ids.some((id) => !knownIds.has(id)) || new Set(ids).size !== ids.length) bad('Unknown or repeated program day identity')
+  }
   for (const w of body.weeks)
     for (const d of w.days)
       for (const p of d.prescriptions) {
@@ -224,6 +231,8 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
       }
   const meta = [body.name.trim(), body.description, body.weeks.length, Math.max(...body.weeks.map((w) => w.days.length))]
   const keepDays = new Map<string, Id>()
+  let selectedDay: Id | null = null
+  if (programId == null && dayIds?.some((w) => w.some((id) => id != null))) bad('New programs cannot reuse existing day identities')
   if (programId == null) {
     programId = newId()
     await db.runAsync(
@@ -244,13 +253,28 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
     )) {
       keepDays.set(`${d.week_num}/${d.day_num}`, d.id)
     }
+    selectedDay = await scalar<Id>(db, `SELECT d.id FROM program_days d JOIN enrollments e ON e.program_id = d.program_id
+      WHERE e.program_id = ? AND e.active = 1 AND d.week_num = e.current_week AND d.day_num = e.current_day`, [programId]) ?? null
   }
-  const used = new Set<Id>()
+  const known = new Set(keepDays.values())
+  const requested = dayIds?.flat().filter((id): id is Id => id != null) ?? []
+  if (requested.some((id) => !known.has(id)) || new Set(requested).size !== requested.length) bad('Unknown or repeated program day identity')
+  const retained = new Set(dayIds ? requested : [...keepDays.values()].filter((id) => {
+    const position = [...keepDays.entries()].find(([, v]) => v === id)?.[0]
+    if (!position) return false
+    const [wi, di] = position.split('/').map(Number)
+    return !!body.weeks[wi - 1]?.days[di - 1]
+  }))
+  for (const id of known) if (!retained.has(id)) await db.runAsync('DELETE FROM program_days WHERE id = ?', [id])
+  // Temporarily move retained rows out of the occupied positive range before renumbering.
+  for (const [i, id] of [...retained].entries()) {
+    await db.runAsync('UPDATE program_days SET week_num = ?, day_num = 1 WHERE id = ?', [1000 + i, id])
+  }
   for (const [wi, w] of body.weeks.entries()) {
     for (const [di, d] of w.days.entries()) {
-      let dayId = keepDays.get(`${wi + 1}/${di + 1}`)
+      let dayId = dayIds ? dayIds[wi][di] : keepDays.get(`${wi + 1}/${di + 1}`)
       if (dayId) {
-        await db.runAsync('UPDATE program_days SET title = ? WHERE id = ?', [d.title, dayId])
+        await db.runAsync('UPDATE program_days SET week_num = ?, day_num = ?, title = ? WHERE id = ?', [wi + 1, di + 1, d.title, dayId])
         await db.runAsync('DELETE FROM program_prescriptions WHERE program_day_id = ?', [dayId])
       } else {
         dayId = newId()
@@ -262,7 +286,6 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
           d.title,
         ])
       }
-      used.add(dayId)
       for (const [oi, p] of d.prescriptions.entries()) {
         await db.runAsync(
           `INSERT INTO program_prescriptions (id, program_day_id, order_idx, exercise_id, sets_count,
@@ -293,8 +316,9 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
       }
     }
   }
-  for (const id of keepDays.values()) {
-    if (!used.has(id)) await db.runAsync('DELETE FROM program_days WHERE id = ?', [id])
+  if (selectedDay) {
+    const position = await db.getFirstAsync<{ week_num: number; day_num: number }>('SELECT week_num, day_num FROM program_days WHERE id = ?', [selectedDay])
+    if (position) await db.runAsync('UPDATE enrollments SET current_week = ?, current_day = ?, updated_at = ? WHERE program_id = ? AND active = 1', [position.week_num, position.day_num, now, programId])
   }
   await outbox(db, 'program', programId, 'upsert')
   return programId

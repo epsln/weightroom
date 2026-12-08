@@ -141,6 +141,7 @@ export function amrapModes(r: RxDraft): ('tm' | 'load')[] {
 
 export interface DayDraft {
   key: string
+  id?: string
   title: string
   rx: RxDraft[]
 }
@@ -169,6 +170,7 @@ export function cloneDays(days: DayDraft[]): DayDraft[] {
   return days.map((d) => ({
     ...d,
     key: key(),
+    id: undefined,
     rx: d.rx.map((r) => ({ ...r, key: key(), rows: r.rows.map((x) => ({ ...x, key: key() })), tiers: r.tiers.map((t) => ({ ...t, key: key() })) })),
   }))
 }
@@ -278,6 +280,7 @@ export function fromProgram(p: Program, units: Units): ProgramDraft {
       key: key(),
       days: w.days.map((d) => ({
         key: key(),
+        id: d.id,
         title: d.title ?? '',
         rx: d.prescriptions.map((r): RxDraft => {
           const base: RxDraft = {

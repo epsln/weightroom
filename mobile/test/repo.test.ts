@@ -179,6 +179,26 @@ test('editing a program keeps the ids of days that still exist', async () => {
   assert.equal(after.weeks[0].days[0].prescriptions.length, 2)
 })
 
+test('reordering an active program keeps logged day identity and the next day', async () => {
+  const db = memoryDb()
+  const rx = { exercise: 'Squat', sets_count: 1, rep_min: 5, progression_type: 'rpe', target_rpe: 8 }
+  const day = (title: string) => ({ title, prescriptions: [rx] })
+  const id = await pg.saveProgram(db, { name: 'P', weeks: [{ days: [day('A'), day('B')] }, { days: [day('C')] }] })
+  const initial = (await pg.getProgram(db, id))!
+  const [a, b] = initial.weeks[0].days.map((d) => d.id)
+  const c = initial.weeks[1].days[0].id
+  const enrollment = await pg.enroll(db, id)
+  await wk.saveWorkout(db, 'wr-aaaaaaaa-2', { finished_at: '2027-01-01T18:00:00', enrollment_id: enrollment.id, program_day_id: a, exercises: [{ name: 'Squat', sets: [{ weight_kg: 100, reps: 5 }] }] })
+  assert.equal((await pg.nextWorkout(db))?.program_day_id, b)
+  await pg.saveProgram(db, { name: 'P', weeks: [{ days: [day('C')] }, { days: [day('B'), day('A')] }] }, id, [[c], [b, a]])
+  const reordered = (await pg.getProgram(db, id))!
+  assert.deepEqual(reordered.weeks.map((w) => w.days.map((d) => d.id)), [[c], [b, a]])
+  assert.equal((await pg.nextWorkout(db))?.program_day_id, b)
+  assert.deepEqual((await pg.activeEnrollment(db))?.completed_day_ids, [a])
+  assert.equal((await db.getFirstAsync<{ program_day_id: string }>('SELECT program_day_id FROM sessions WHERE id = ?', ['wr-aaaaaaaa-2']))?.program_day_id, a)
+  await assert.rejects(pg.saveProgram(db, { name: 'P', weeks: [{ days: [day('A')] }] }, id, [['foreign-day']]), (e) => e instanceof RepoError && e.status === 422)
+})
+
 test('workout edits do not advance the program twice', async () => {
   const db = memoryDb()
   const rx = { exercise: 'Squat', sets_count: 1, rep_min: 5, progression_type: 'rpe', target_rpe: 8 }
