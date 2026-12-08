@@ -421,6 +421,7 @@ function RxEditor({ rx, units, tm, first, last, onChange, onMove, onSwap, onPres
         <Num label="Rest (s)" value={rx.restSec} onChange={(restSec) => upd({ restSec })} />
         <View style={{ flex: 2 }} />
       </View>
+      <Field label="Exercise notes" value={rx.notes} onChangeText={(notes) => upd({ notes })} multiline maxLength={500} />
       {usesTm && !tm && rx.exercise.trim() !== '' && (
         <T small style={{ color: colors.warn }}>No training max for this exercise yet. Set one before starting the program.</T>
       )}
