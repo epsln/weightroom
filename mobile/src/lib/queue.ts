@@ -1,5 +1,5 @@
-import { ApiError, type Api, type WorkoutUpload } from './api'
-import { persistedStore } from './store'
+import { ApiError, normalizeServer, type Api, type WorkoutUpload } from './api'
+import { persistedStore, type Store } from './store'
 
 /**
  * Finished workouts waiting to reach the server. Uploads are PUTs keyed by the
@@ -12,19 +12,9 @@ export interface PendingUpload {
   /** Set when the server rejected the workout; it will not be retried automatically. */
   error: string | null
   lastTriedAt: number | null
+  /** Null for legacy entries: never guess which server owns them. */
+  destination?: string | null
 }
-
-export const queueStore = persistedStore<PendingUpload[]>('weightroom.queue', [])
-
-export function enqueue(id: string, body: WorkoutUpload) {
-  queueStore.set((q) => [...q.filter((p) => p.id !== id), { id, body, attempts: 0, error: null, lastTriedAt: null }])
-}
-
-export function discard(id: string) {
-  queueStore.set((q) => q.filter((p) => p.id !== id))
-}
-
-let flushing: Promise<FlushResult> | null = null
 
 export interface FlushResult {
   sent: number
@@ -32,36 +22,103 @@ export interface FlushResult {
   offline: boolean
 }
 
-/** Upload pending workouts in order. Stops at the first network error. */
-export function flush(api: Api, { retryFailed = false } = {}): Promise<FlushResult> {
-  flushing ??= (async () => {
-    await queueStore.ready
-    let sent = 0
-    let offline = false
-    for (const item of queueStore.get()) {
-      if (item.error && !retryFailed) continue
-      try {
-        await api.putWorkout(item.id, item.body)
-        discard(item.id)
-        sent++
-      } catch (e) {
-        const err = e instanceof ApiError ? e : new ApiError(String(e), 0)
-        queueStore.set((q) =>
-          q.map((p) =>
-            p.id === item.id
-              ? { ...p, attempts: p.attempts + 1, lastTriedAt: Date.now(), error: err.permanent ? err.message : null }
-              : p,
-          ),
-        )
-        if (!err.permanent) {
-          offline = true
-          break
+/**
+ * All queue behaviour bound to one store. Exported so tests can drive it over an
+ * in-memory store; the app uses the `queue` singleton below.
+ */
+export function createQueue(store: Store<PendingUpload[]>) {
+  let flushing: Promise<FlushResult> | null = null
+  let flushingDestination: string | null = null
+
+  const enqueue = async (id: string, body: WorkoutUpload, server: string): Promise<void> => {
+    await store.ready
+    const destination = normalizeServer(server)
+    store.set((q) => {
+      const old = q.find((p) => p.id === id)
+      if (old?.destination && old.destination !== destination) throw new Error('Workout belongs to another server')
+      if (old && !old.destination) throw new Error('Assign the destination of the legacy upload before updating it')
+      return [...q.filter((p) => p.id !== id), { id, body, destination, attempts: 0, error: null, lastTriedAt: null }]
+    })
+  }
+
+  /** Enqueue from a committed local session after an interrupted finish. */
+  const enqueueIfMissing = async (id: string, body: WorkoutUpload, server: string): Promise<void> => {
+    await store.ready
+    if (!store.get().some((p) => p.id === id)) await enqueue(id, body, server)
+  }
+
+  const discard = (id: string) => {
+    store.set((q) => q.filter((p) => p.id !== id))
+  }
+
+  /** Called only after the user explicitly confirms ownership of legacy uploads. */
+  const assignLegacy = (id: string, server: string) => {
+    store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination: normalizeServer(server), error: null } : p)))
+  }
+
+  /** Local history can know the destination even if a legacy queue record does not. */
+  const attachDestination = (id: string, server: string) => {
+    store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination: normalizeServer(server), error: null } : p)))
+  }
+
+  /** Upload pending workouts in order. Stops at the first network error. */
+  const flush = async (api: Api, server: string, isActive: () => boolean, { retryFailed = false } = {}): Promise<FlushResult> => {
+    const destination = normalizeServer(server)
+    if (!isActive()) return { sent: 0, remaining: 0, offline: false }
+    while (flushing) {
+      const activeDestination = flushingDestination
+      const result = await flushing
+      if (activeDestination === destination) return result
+      if (!isActive()) return { sent: 0, remaining: 0, offline: false }
+    }
+    if (!isActive()) return { sent: 0, remaining: 0, offline: false }
+    const run = (async () => {
+      await store.ready
+      let sent = 0
+      let offline = false
+      for (const item of store.get()) {
+        if (!isActive()) break
+        if (item.destination !== destination) continue
+        if (item.error && !retryFailed) continue
+        try {
+          await api.putWorkout(item.id, item.body)
+          discard(item.id)
+          sent++
+        } catch (e) {
+          const err = e instanceof ApiError ? e : new ApiError(String(e), 0)
+          store.set((q) =>
+            q.map((p) =>
+              p.id === item.id && p.destination === destination
+                ? { ...p, attempts: p.attempts + 1, lastTriedAt: Date.now(), error: err.permanent ? err.message : null }
+                : p,
+            ),
+          )
+          if (!err.permanent) {
+            offline = true
+            break
+          }
         }
       }
+      return { sent, remaining: store.get().filter((p) => p.destination === destination).length, offline }
+    })()
+    flushing = run
+    flushingDestination = destination
+    try {
+      return await run
+    } finally {
+      if (flushing === run) {
+        flushing = null
+        flushingDestination = null
+      }
     }
-    return { sent, remaining: queueStore.get().length, offline }
-  })().finally(() => {
-    flushing = null
-  })
-  return flushing
+  }
+
+  return { store, enqueue, enqueueIfMissing, discard, assignLegacy, attachDestination, flush }
 }
+
+export type Queue = ReturnType<typeof createQueue>
+
+/** The app's queue, persisted to AsyncStorage. */
+export const queue = createQueue(persistedStore<PendingUpload[]>('weightroom.queue', []))
+export const queueStore = queue.store
+export const { enqueue, enqueueIfMissing, discard, assignLegacy, attachDestination, flush } = queue

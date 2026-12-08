@@ -3,6 +3,8 @@ import { createContext, use, useCallback, useMemo, useState, type ReactNode } fr
 import { createApi, login, normalizeServer, type Api } from './api'
 
 const KEY = 'weightroom.session'
+let activeServer: string | null = null
+export const isConnectedTo = (server: string) => activeServer === normalizeServer(server)
 
 /** Optional connection to a Weightroom server. The app works without one. */
 export interface ServerSession {
@@ -26,7 +28,8 @@ function load(): ServerSession | null {
     const raw = SecureStore.getItem(KEY)
     if (!raw) return null
     const s = JSON.parse(raw) as ServerSession
-    return { server: s.server, token: s.token }
+    activeServer = normalizeServer(s.server)
+    return { server: activeServer, token: s.token }
   } catch {
     return null
   }
@@ -42,6 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const update = useCallback((s: ServerSession | null) => {
     persist(s)
+    activeServer = s?.server ?? null
     setSession(s)
   }, [])
 

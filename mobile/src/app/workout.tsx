@@ -24,7 +24,7 @@ function Elapsed({ since }: { since: number }) {
 
 export default function Workout() {
   useKeepAwake()
-  const { api } = useAuth()
+  const { api, session } = useAuth()
   const [saving, setSaving] = useState(false)
   const router = useRouter()
   const draft = useStore(draftStore)
@@ -49,7 +49,7 @@ export default function Workout() {
         text: 'Finish',
         onPress: () => {
           setSaving(true)
-          finishWorkout(draft, api)
+          finishWorkout(draft, api, session?.server)
             .then((r) => {
               if (r.tm_changes.length) {
                 Alert.alert(
