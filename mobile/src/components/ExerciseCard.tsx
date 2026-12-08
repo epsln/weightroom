@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics'
+import { useState } from 'react'
 import { ActionSheetIOS, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { PreviousPerformance, Units } from '@/lib/api'
 import { useQuery } from '@/lib/local'
@@ -15,7 +16,7 @@ import {
   type DraftExercise,
   type DraftSet,
 } from '@/lib/workout'
-import { Card, T, colors, styles } from './ui'
+import { Card, ChoiceSheet, T, colors, styles } from './ui'
 
 const TYPE_LABEL = { working: '', amrap: 'AMRAP', dropset: 'DROP' } as const
 
@@ -23,18 +24,19 @@ function usePrevious(name: string, excludeId: string) {
   return useQuery((db) => previous(db, name, excludeId), [name, excludeId]).data
 }
 
-function choose(title: string, options: string[], onPick: (i: number) => void) {
-  if (Platform.OS === 'ios') {
-    ActionSheetIOS.showActionSheetWithOptions({ title, options: [...options, 'Cancel'], cancelButtonIndex: options.length }, (i) => {
-      if (i < options.length) onPick(i)
-    })
-  } else {
-    Alert.alert(title, undefined, [...options.map((o, i) => ({ text: o, onPress: () => onPick(i) })), { text: 'Cancel', style: 'cancel' as const }])
-  }
-}
-
 export function ExerciseCard({ ex, units, workoutId, index, count }: { ex: DraftExercise; units: Units; workoutId: string; index: number; count: number }) {
   const prev = usePrevious(ex.name, workoutId)
+  const [choices, setChoices] = useState<{ title: string; options: string[]; onPick: (i: number) => void } | null>(null)
+
+  const choose = (title: string, options: string[], onPick: (i: number) => void) => {
+    if (Platform.OS === 'ios') {
+      ActionSheetIOS.showActionSheetWithOptions({ title, options: [...options, 'Cancel'], cancelButtonIndex: options.length }, (i) => {
+        if (i < options.length) onPick(i)
+      })
+    } else {
+      setChoices({ title, options, onPick })
+    }
+  }
 
   const menu = () => {
     const actions: [string, () => void][] = [
@@ -57,6 +59,18 @@ export function ExerciseCard({ ex, units, workoutId, index, count }: { ex: Draft
 
   return (
     <Card>
+      {choices && (
+        <ChoiceSheet
+          title={choices.title}
+          options={choices.options}
+          onPick={(i) => {
+            const pick = choices.onPick
+            setChoices(null)
+            pick(i)
+          }}
+          onClose={() => setChoices(null)}
+        />
+      )}
       <View style={[styles.row, { justifyContent: 'space-between' }]}>
         <T style={[styles.h2, { flex: 1 }]}>{ex.name}</T>
         <Pressable onPress={menu} hitSlop={12} accessibilityLabel="Exercise options">
