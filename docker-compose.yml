@@ -8,9 +8,29 @@ services:
     environment:
       DATABASE_PATH: /data/weightroom.db
     ports:
-      - "8000:8000"
+      # With the https profile, set WEIGHTROOM_BIND=127.0.0.1 so only Caddy is reachable.
+      - "${WEIGHTROOM_BIND:-0.0.0.0}:8000:8000"
     volumes:
       - weightroom-data:/data
 
+  # HTTPS reverse proxy. Enable with: docker compose --profile https up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    container_name: weightroom-caddy
+    restart: unless-stopped
+    depends_on: [weightroom]
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
 volumes:
   weightroom-data:
+  caddy-data:
+  caddy-config:

@@ -20,17 +20,16 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  release:
+  version:
     if: >-
       github.event.pull_request.merged == true &&
       (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
+    outputs:
+      number: ${{ steps.derive.outputs.version }}
     steps:
       - name: Derive version
-        id: version
+        id: derive
         run: |
           v="${GITHUB_HEAD_REF#*/}"; v="${v#v}"
           if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -38,10 +37,34 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+  android:
+    needs: version
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      version: ${{ needs.version.outputs.number }}
+    secrets: inherit
+
+  release:
+    needs: [version, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Derive version
+        id: version
+        env:
+          VERSION: ${{ needs.version.outputs.number }}
+        run: echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: weightroom-${{ steps.version.outputs.version }}-apk
 
       - name: Create tag
         env:
@@ -88,4 +111,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: v${{ steps.version.outputs.version }}
-        run: gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+        run: gh release create "$TAG" "weightroom-${{ steps.version.outputs.version }}.apk" --verify-tag --generate-notes --title "$TAG"

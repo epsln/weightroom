@@ -69,6 +69,7 @@ def prs(conn: sqlite3.Connection, today: date | None = None) -> dict:
 
 _SESSION_SUMMARY = """
     SELECT ss.id, ss.date, ss.finished_at, ss.title, ss.program, ss.iso_year, ss.iso_week,
+           ss.source, ss.duration_sec, ss.notes,
            COALESCE(SUM(s.volume_kg), 0) AS volume_kg,
            COUNT(s.id) AS sets,
            COALESCE(SUM(s.reps), 0) AS reps
@@ -121,7 +122,9 @@ def session_detail(conn: sqlite3.Connection, session_id: str) -> dict | None:
             {"exercise": s["exercise"], "lift": s["lift"], "volume_kg": 0.0, "best_e1rm_kg": None, "sets": []},
         )
         g["sets"].append(
-            {k: s[k] for k in ("set_idx", "weight_kg", "reps", "volume_kg", "e1rm_kg")}
+            {k: s[k] for k in ("set_idx", "weight_kg", "reps", "volume_kg", "e1rm_kg",
+                               "rpe", "rir", "set_type", "notes",
+                               "target_reps", "target_weight_kg")}
         )
         g["volume_kg"] = round(g["volume_kg"] + s["volume_kg"], 2)
         if s["e1rm_kg"] is not None and (g["best_e1rm_kg"] is None or s["e1rm_kg"] > g["best_e1rm_kg"]):
@@ -166,6 +169,46 @@ def weekly_volume(conn: sqlite3.Connection, weeks: int = 12, today: date | None 
         entry["total"] = round(sum(buckets.values()), 2)
         out.append(entry)
     return out
+
+
+def week_streak(conn: sqlite3.Connection, today: date | None = None, weeks: int = 12) -> dict:
+    """Consecutive ISO weeks with at least one session.
+
+    The current week doesn't break the streak while it's still going: with no session yet
+    this week, the streak counts up to last week.
+    """
+    today = today or date.today()
+    this_monday = today - timedelta(days=today.weekday())
+    active = set()
+    for y, w in conn.execute("SELECT DISTINCT iso_year, iso_week FROM sessions"):
+        active.add(date.fromisocalendar(y, w, 1))
+
+    def run_from(monday: date) -> int:
+        n = 0
+        while monday in active:
+            n += 1
+            monday -= timedelta(weeks=1)
+        return n
+
+    this_week = this_monday in active
+    current = run_from(this_monday if this_week else this_monday - timedelta(weeks=1))
+    best, run, prev = 0, 0, None
+    for m in sorted(active):
+        run = run + 1 if prev is not None and m - prev == timedelta(weeks=1) else 1
+        best = max(best, run)
+        prev = m
+    iso = today.isocalendar()
+    this_week_sessions = conn.execute(
+        "SELECT COUNT(*) FROM sessions WHERE iso_year = ? AND iso_week = ?", (iso.year, iso.week)
+    ).fetchone()[0]
+    recent = [this_monday - timedelta(weeks=i) for i in range(weeks - 1, -1, -1)]
+    return {
+        "current": current,
+        "best": best,
+        "this_week_sessions": this_week_sessions,
+        "this_week_done": this_week,
+        "weeks": [{"week_start": m.isoformat(), "active": m in active} for m in recent],
+    }
 
 
 def lift_history(conn: sqlite3.Connection, lift: str) -> list[dict]:

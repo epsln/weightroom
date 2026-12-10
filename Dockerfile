@@ -31,6 +31,9 @@ USER weightroom
 VOLUME ["/data"]
 EXPOSE 8000
 
-HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/sync/status')"
+HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
 
-CMD ["uvicorn", "--factory", "app.api:create_app", "--host", "0.0.0.0", "--port", "8000"]
+# Proxy headers let Weightroom see the real client IP (login throttling) and https scheme
+# (Secure cookies) behind Caddy. FORWARDED_ALLOW_IPS limits which peers are trusted.
+ENV FORWARDED_ALLOW_IPS=*
+CMD ["uvicorn", "--factory", "app.api:create_app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
