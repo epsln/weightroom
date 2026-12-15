@@ -72,6 +72,110 @@ CREATE TABLE IF NOT EXISTS sync_log (
     sessions_seen INT,
     error         TEXT NULL
 );
+
+
+-- Companion app: exercise library, programs and enrollments.
+CREATE TABLE IF NOT EXISTS exercises (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    lift       TEXT NULL CHECK (lift IN ('squat', 'bench', 'deadlift')),
+    equipment  TEXT NULL,
+    notes      TEXT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS training_maxes (
+    exercise_id INTEGER PRIMARY KEY REFERENCES exercises(id) ON DELETE CASCADE,
+    weight_kg   REAL NOT NULL CHECK (weight_kg > 0),
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS programs (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL,
+    description   TEXT NULL,
+    weeks_count   INT NOT NULL DEFAULT 1 CHECK (weeks_count >= 1),
+    days_per_week INT NOT NULL DEFAULT 1 CHECK (days_per_week >= 1),
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS program_days (
+    id         INTEGER PRIMARY KEY,
+    program_id INTEGER NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    week_num   INT NOT NULL CHECK (week_num >= 1),
+    day_num    INT NOT NULL CHECK (day_num >= 1),
+    title      TEXT NULL,
+    UNIQUE (program_id, week_num, day_num)
+);
+
+CREATE TABLE IF NOT EXISTS program_prescriptions (
+    id               INTEGER PRIMARY KEY,
+    program_day_id   INTEGER NOT NULL REFERENCES program_days(id) ON DELETE CASCADE,
+    order_idx        INT NOT NULL,
+    exercise_id      INTEGER NOT NULL REFERENCES exercises(id),
+    sets_count       INT NOT NULL CHECK (sets_count >= 1),
+    rep_min          INT NOT NULL CHECK (rep_min >= 0),
+    rep_max          INT NULL,
+    set_type         TEXT NOT NULL DEFAULT 'working'
+                     CHECK (set_type IN ('warmup', 'working', 'amrap', 'dropset')),
+    progression_type TEXT NOT NULL DEFAULT 'rpe'
+                     CHECK (progression_type IN ('rpe', 'rir', 'pct_1rm', 'linear', 'double')),
+    target_rpe       REAL NULL CHECK (target_rpe IS NULL OR target_rpe BETWEEN 1 AND 10),
+    target_rir       REAL NULL CHECK (target_rir IS NULL OR target_rir >= 0),
+    target_pct_1rm   REAL NULL CHECK (target_pct_1rm IS NULL OR target_pct_1rm BETWEEN 0 AND 1.5),
+    increment_kg     REAL NULL,
+    rest_sec         INT NULL,
+    notes            TEXT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prescriptions_day ON program_prescriptions(program_day_id);
+
+CREATE TABLE IF NOT EXISTS enrollments (
+    id           INTEGER PRIMARY KEY,
+    program_id   INTEGER NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    started_at   TEXT NOT NULL,
+    current_week INT NOT NULL DEFAULT 1,
+    current_day  INT NOT NULL DEFAULT 1,
+    active       INT NOT NULL DEFAULT 1,
+    finished_at  TEXT NULL
+);
+
+-- API access tokens (dashboard sessions and mobile devices). Only the SHA-256 is stored.
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id           INTEGER PRIMARY KEY,
+    token_hash   TEXT NOT NULL UNIQUE,
+    name         TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT NULL
+);
+"""
+
+# Columns added after the first release. Applied idempotently on startup:
+# (table, column, definition).
+COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("sessions", "source", "TEXT NOT NULL DEFAULT 'boostcamp'"),
+    ("sessions", "enrollment_id", "INTEGER NULL"),
+    ("sessions", "program_day_id", "INTEGER NULL"),
+    ("sessions", "duration_sec", "INT NULL"),
+    ("sessions", "notes", "TEXT NULL"),
+    ("sets", "rpe", "REAL NULL"),
+    ("sets", "rir", "REAL NULL"),
+    ("sets", "set_type", "TEXT NOT NULL DEFAULT 'working'"),
+    ("sets", "target_reps", "TEXT NULL"),
+    ("sets", "target_weight_kg", "REAL NULL"),
+    ("sets", "notes", "TEXT NULL"),
+    ("profile", "plate_step_kg", "REAL NOT NULL DEFAULT 2.5"),
+    # Optional per-set prescriptions (ramps, pyramids, 5/3/1...): JSON list of SetIn.
+    ("program_prescriptions", "sets_json", "TEXT NULL"),
+    ("program_prescriptions", "double_trigger", "TEXT NULL"),
+    ("program_prescriptions", "amrap_rule_json", "TEXT NULL"),
+)
+
+POST_MIGRATION = """
+CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
+CREATE INDEX IF NOT EXISTS idx_sets_exercise ON sets(exercise COLLATE NOCASE);
+-- At most one active enrollment.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enrollments_active ON enrollments(active) WHERE active = 1;
 """
 
 
@@ -88,4 +192,18 @@ def connect(path: str) -> sqlite3.Connection:
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    migrate(conn)
+    conn.executescript(POST_MIGRATION)
+    conn.commit()
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the initial schema to existing databases."""
+    for table, column, definition in COLUMN_MIGRATIONS:
+        if column not in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     conn.commit()

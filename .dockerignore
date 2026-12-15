@@ -8,3 +8,4 @@ history*
 **/__pycache__
 **/.pytest_cache
 *.db
+mobile

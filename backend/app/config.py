@@ -54,6 +54,12 @@ class Settings:
     frontend_dist: str
     sync_on_startup: bool
     secret: str = ""
+    # Enables API authentication when non-empty (see access.py).
+    password: str = ""
+
+    @property
+    def auth_enabled(self) -> bool:
+        return bool(self.password)
 
     @property
     def secret_key_path(self) -> str | None:
@@ -75,6 +81,7 @@ class Settings:
             or str(_REPO_ROOT / "frontend" / "dist"),
             sync_on_startup=os.environ.get("SYNC_ON_STARTUP", "1").strip() != "0",
             secret=os.environ.get("WEIGHTROOM_SECRET", "").strip(),
+            password=os.environ.get("WEIGHTROOM_PASSWORD", ""),
         )
 
     @property

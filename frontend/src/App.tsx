@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, setUnits, type Profile, type Prs } from './api'
+import { api, setUnits, UNAUTHORIZED_EVENT, type AuthStatus, type Profile, type Prs } from './api'
 import { ActualMaxChart } from './components/ActualMaxChart'
 import { BodyweightPanel } from './components/BodyweightPanel'
 import { E1rmChart } from './components/E1rmChart'
 import { IntensityChart } from './components/IntensityChart'
+import { Login } from './components/Login'
 import { Onboarding } from './components/Onboarding'
 import { PrCards } from './components/PrCards'
 import { PrTimeline } from './components/PrTimeline'
@@ -18,6 +19,27 @@ import { useAsync } from './useAsync'
 import { RangeBar, RangeProvider } from './range'
 
 export default function App() {
+  const [auth, setAuth] = useState<AuthStatus | null>(null)
+  const [error, setError] = useState<string>()
+
+  const checkAuth = useCallback(() => {
+    api.authStatus().then(setAuth, (e) => setError(e instanceof Error ? e.message : String(e)))
+  }, [])
+
+  useEffect(() => {
+    checkAuth()
+    const onUnauthorized = () => setAuth((a) => (a ? { ...a, authenticated: false } : a))
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  }, [checkAuth])
+
+  if (error) return <div className="app"><p className="error">Could not reach the server: {error}</p></div>
+  if (!auth) return <div className="app"><p className="muted">Loading…</p></div>
+  if (!auth.authenticated) return <Login onDone={checkAuth} />
+  return <Authenticated authRequired={auth.required} onLoggedOut={checkAuth} />
+}
+
+function Authenticated({ authRequired, onLoggedOut }: { authRequired: boolean; onLoggedOut: () => void }) {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [error, setError] = useState<string>()
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -37,7 +59,8 @@ export default function App() {
     <>
       <Dashboard key={`${profile.units}|${profile.dots_formula}|${profile.boostcamp.configured}|${JSON.stringify(profile.lift_map)}`} profile={profile} onSettings={() => setSettingsOpen(true)} />
       {settingsOpen && (
-        <SettingsDrawer profile={profile} onChange={setProfile} onClose={() => setSettingsOpen(false)} />
+        <SettingsDrawer profile={profile} onChange={setProfile} onClose={() => setSettingsOpen(false)}
+          authRequired={authRequired} onLoggedOut={onLoggedOut} />
       )}
     </>
   )

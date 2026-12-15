@@ -1,0 +1,92 @@
+name: Android APK
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+        working-directory: mobile
+      - name: Set version from release branch or manual input
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must be X.Y.Z"; exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const [major, minor, patch] = process.env.VERSION.split(".").map(Number);
+            const code = major * 1000000 + minor * 1000 + patch;
+            if (minor >= 1000 || patch >= 1000 || code < 1 || code > 2100000000) throw Error("Version is out of range");
+            const path = "mobile/app.json";
+            const config = JSON.parse(fs.readFileSync(path));
+            config.expo.version = process.env.VERSION;
+            config.expo.android.versionCode = code;
+            config.expo.ios.buildNumber = String(code);
+            fs.writeFileSync(path, JSON.stringify(config, null, 2));
+          '
+      - name: Generate native Android project
+        run: CI=1 npx expo prebuild --platform android --clean
+        working-directory: mobile
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0' 'ndk;27.1.12297006'
+      - name: Decode persistent signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" || -z "$STORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo '::error::Android signing secrets are required'; exit 1
+          fi
+          base64 --decode <<< "$KEYSTORE_BASE64" > "$RUNNER_TEMP/weightroom-release.jks"
+          echo "WEIGHTROOM_KEYSTORE=$RUNNER_TEMP/weightroom-release.jks" >> "$GITHUB_ENV"
+      - name: Compile signed APK
+        env:
+          WEIGHTROOM_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          WEIGHTROOM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          WEIGHTROOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease
+        working-directory: mobile/android
+      - name: Check APK and signature
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          cp "$apk" "weightroom-$VERSION.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weightroom-${{ inputs.version }}-apk
+          path: weightroom-${{ inputs.version }}.apk
+          retention-days: 7

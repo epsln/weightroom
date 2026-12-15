@@ -191,8 +191,27 @@ export interface SyncStatus {
   interval_hours: number
 }
 
+export interface AuthStatus {
+  required: boolean
+  authenticated: boolean
+}
+
+export interface ApiToken {
+  id: number
+  name: string
+  created_at: string
+  last_used_at: string | null
+  current: boolean
+}
+
+/** Fired when the API answers 401, so the app can show the login screen. */
+export const UNAUTHORIZED_EVENT = 'weightroom:unauthorized'
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init)
+  const res = await fetch(path, { credentials: 'same-origin', ...init })
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+  }
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`
     try {
@@ -245,6 +264,16 @@ export const api = {
       body: JSON.stringify({ refresh_token, api_key }),
     }),
   clearCredentials: () => request<Profile>('/api/boostcamp/credentials', { method: 'DELETE' }),
+  authStatus: () => request<AuthStatus>('/api/auth/status'),
+  login: (password: string) =>
+    request<{ token_id: number }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, device_name: 'Dashboard', cookie: true }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  tokens: () => request<ApiToken[]>('/api/auth/tokens'),
+  revokeToken: (id: number) => request<unknown>(`/api/auth/tokens/${id}`, { method: 'DELETE' }),
 }
 
 // --- Display units ----------------------------------------------------------
