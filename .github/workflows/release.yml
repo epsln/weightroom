@@ -104,8 +104,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # A merged pull_request gets read-only cache access; CI's push runs populate the cache.
           cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Create GitHub release
         env:
