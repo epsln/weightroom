@@ -30,7 +30,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - uses: gradle/actions/setup-gradle@v4
       - run: npm ci
         working-directory: mobile
@@ -57,7 +57,7 @@ jobs:
         run: CI=1 npx expo prebuild --platform android --clean
         working-directory: mobile
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0' 'ndk;27.1.12297006'
+        run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0' 'ndk;27.1.12297006'
       - name: Decode persistent signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -83,7 +83,7 @@ jobs:
         run: |
           apk=mobile/android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
           cp "$apk" "weightroom-$VERSION.apk"
       - uses: actions/upload-artifact@v4
         with:
