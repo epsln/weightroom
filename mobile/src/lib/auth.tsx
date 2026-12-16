@@ -1,23 +1,20 @@
 import * as SecureStore from 'expo-secure-store'
 import { createContext, use, useCallback, useMemo, useState, type ReactNode } from 'react'
-import { createApi, login, normalizeServer, type Api } from './api'
+import { createApi, normalizeServer, validateServer, type Api } from './api'
+import { parseStoredSession, type ServerSession } from './serverConnection'
+
+export type { ServerSession } from './serverConnection'
 
 const KEY = 'weightroom.session'
 let activeServer: string | null = null
 export const isConnectedTo = (server: string) => activeServer === normalizeServer(server)
 
-/** Optional connection to a Weightroom server. The app works without one. */
-export interface ServerSession {
-  server: string
-  /** null when the server has auth disabled. */
-  token: string | null
-}
-
 interface AuthValue {
   session: ServerSession | null
   /** null when no server is connected. */
   api: Api | null
-  signIn: (server: string, password: string, deviceName: string) => Promise<Api>
+  /** Persist a session after its server import succeeded. */
+  commitSession: (session: ServerSession) => void
   signOut: () => Promise<void>
 }
 
@@ -27,9 +24,14 @@ function load(): ServerSession | null {
   try {
     const raw = SecureStore.getItem(KEY)
     if (!raw) return null
-    const s = JSON.parse(raw) as ServerSession
-    activeServer = normalizeServer(s.server)
-    return { server: activeServer, token: s.token }
+    const s = parseStoredSession(raw)
+    if (!s) {
+      // Older app versions could store plain HTTP servers: require reconnecting over HTTPS.
+      void SecureStore.deleteItemAsync(KEY)
+      return null
+    }
+    activeServer = s.server
+    return s
   } catch {
     return null
   }
@@ -49,15 +51,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession(s)
   }, [])
 
-  const signIn = useCallback(
-    async (rawServer: string, password: string, deviceName: string) => {
-      const server = normalizeServer(rawServer)
-      const { token } = await login(server, password, deviceName)
-      const api = createApi(server, token)
-      await api.profile()
-      update({ server, token })
-      return api
-    },
+  const commitSession = useCallback(
+    (s: ServerSession) => update({ server: validateServer(s.server), token: s.token }),
     [update],
   )
 
@@ -70,7 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session, update])
 
   const api = useMemo(() => (session ? createApi(session.server, session.token) : null), [session])
-  const value = useMemo(() => ({ session, api, signIn, signOut }), [session, api, signIn, signOut])
+  const value = useMemo(() => ({ session, api, commitSession, signOut }), [session, api, commitSession, signOut])
   return <AuthContext value={value}>{children}</AuthContext>
 }
 

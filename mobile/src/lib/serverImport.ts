@@ -12,7 +12,7 @@ import { idFor, seed, writeTrainingMax } from './repo/exercises'
 import { activeEnrollment, enroll, saveProgram } from './repo/programs'
 import { updateProfile } from './repo/profile'
 import { insert, nowIso, scalar } from './repo/sql'
-import { fetchServerData } from './serverFetch'
+import { fetchServerData, ImportCancelled } from './serverFetch'
 
 export interface ImportResult {
   sessions: number
@@ -23,12 +23,22 @@ export interface ImportResult {
   unsupported: string[]
 }
 
-export async function importFromServer(api: Api, progress?: (msg: string) => void): Promise<ImportResult> {
+export async function importFromServer(
+  api: Api,
+  progress?: (msg: string) => void,
+  isActive?: () => boolean,
+): Promise<ImportResult> {
+  const ensureActive = () => {
+    if (isActive && !isActive()) throw new ImportCancelled()
+  }
+  ensureActive()
   const known = new Set(await query(async (db) => (await db.getAllAsync<{ id: string }>('SELECT id FROM sessions', [])).map((r) => r.id)))
-  const data = await fetchServerData(api, known, progress)
+  const data = await fetchServerData(api, known, progress, isActive)
+  ensureActive()
 
   progress?.('Saving on the phone…')
   return mutate(async (db) => {
+    ensureActive()
     // Imported data came from the server: nothing to send back.
     const seqBefore = (await scalar<number>(db, 'SELECT COALESCE(MAX(seq), 0) FROM outbox')) ?? 0
     const result: ImportResult = { sessions: 0, programs: 0, trainingMaxes: 0, bodyweight: 0, unsupported: data.unsupported }

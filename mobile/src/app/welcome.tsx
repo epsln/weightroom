@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import type { Units } from '@/lib/api'
@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/auth'
 import { errorMessage, mutate } from '@/lib/local'
 import { updateProfile } from '@/lib/repo/profile'
 import { importFromServer } from '@/lib/serverImport'
+import { ImportCancelled } from '@/lib/serverFetch'
 import { Button, Card, Chip, Field, T, styles } from '@/components/ui'
 
 /** First launch: a few local preferences. No server needed. */
@@ -15,12 +16,17 @@ export default function Welcome() {
   const router = useRouter()
   const [name, setName] = useState('')
   const [units, setUnits] = useState<Units>('kg')
-  const [busy, setBusy] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [copying, setCopying] = useState(false)
   const [progress, setProgress] = useState<string>()
   const [err, setErr] = useState<string>()
+  const copyAttempt = useRef(0)
 
   const start = async () => {
-    setBusy(true)
+    copyAttempt.current++
+    setCopying(false)
+    setProgress(undefined)
+    setStarting(true)
     setErr(undefined)
     try {
       await mutate((db) =>
@@ -28,23 +34,30 @@ export default function Welcome() {
       )
     } catch (e) {
       setErr(errorMessage(e))
-      setBusy(false)
+      setStarting(false)
     }
   }
 
   // Users of the previous version are already signed in: bring their data over.
   const copyFromServer = async () => {
     if (!api) return
-    setBusy(true)
+    const attempt = ++copyAttempt.current
+    setCopying(true)
     setErr(undefined)
     try {
-      await importFromServer(api, setProgress)
+      await importFromServer(api, (msg) => {
+        if (attempt === copyAttempt.current) setProgress(msg)
+      }, () => attempt === copyAttempt.current)
+      if (attempt !== copyAttempt.current) return
       await mutate((db) => updateProfile(db, { complete: true }))
     } catch (e) {
+      if (attempt !== copyAttempt.current || e instanceof ImportCancelled) return
       setErr(`${errorMessage(e)}\nYou can start without it and copy later from Settings.`)
-      setBusy(false)
     } finally {
-      setProgress(undefined)
+      if (attempt === copyAttempt.current) {
+        setCopying(false)
+        setProgress(undefined)
+      }
     }
   }
 
@@ -59,7 +72,7 @@ export default function Welcome() {
             <Card>
               <T>Connected to {session.server}</T>
               <T small muted>Copy your history, programs and training maxes to this phone.</T>
-              <Button title="Copy my data" loading={busy} onPress={copyFromServer} />
+              <Button title="Copy my data" loading={copying} onPress={copyFromServer} />
             </Card>
           )}
 
@@ -73,7 +86,7 @@ export default function Welcome() {
           </View>
           {progress && <T small muted>{progress}</T>}
           {err && <T style={styles.error}>{err}</T>}
-          <Button variant={session ? 'ghost' : 'primary'} title={session ? 'Start without copying' : 'Start'} loading={busy} onPress={start} />
+          <Button variant={session ? 'ghost' : 'primary'} title={session ? 'Start without copying' : 'Start'} loading={starting} onPress={start} />
           {!session && <Button variant="ghost" title="Connect a Weightroom server" onPress={() => router.push('/server')} />}
         </ScrollView>
       </KeyboardAvoidingView>

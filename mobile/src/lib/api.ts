@@ -24,18 +24,50 @@ export class ApiError extends Error {
 
 const TIMEOUT_MS = 15000
 
+export const HTTPS_REQUIRED_MESSAGE =
+  'Weightroom requires HTTPS to connect to a server. Use an https:// address. ' +
+  'For a self-hosted server, enable the HTTPS profile (Caddy) and install its root certificate on this phone (see README → HTTPS).'
+
 export function normalizeServer(url: string): string {
-  let u = url.trim().replace(/\/+$/, '')
-  if (!/^https?:\/\//i.test(u)) u = `https://${u}`
+  let u = url.trim()
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `https://${u}`
+  const parts = u.match(/^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i)
+  if (parts) u = `${parts[1]}${parts[2]!.replace(/\/+$/, '')}`
   return u
 }
 
+export function isHttpsServer(server: string): boolean {
+  try {
+    const parsed = new URL(normalizeServer(server))
+    return parsed.protocol === 'https:' && !!parsed.hostname
+  } catch {
+    return false
+  }
+}
+
+/** Validate and normalize a server address. Plain HTTP is rejected with guidance. */
+export function validateServer(url: string): string {
+  const server = normalizeServer(url)
+  let parsed: URL
+  try {
+    parsed = new URL(server)
+  } catch {
+    throw new ApiError('Enter a valid server address, for example https://weightroom.example.com', 400)
+  }
+  if (parsed.protocol === 'http:') throw new ApiError(HTTPS_REQUIRED_MESSAGE, 400)
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    throw new ApiError('Server address must be an https:// URL, for example https://weightroom.example.com', 400)
+  }
+  return server
+}
+
 async function call<T>(server: string, path: string, token: string | null, init: RequestInit = {}): Promise<T> {
+  const base = validateServer(server)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   let res: Response
   try {
-    res = await fetch(`${server}${path}`, {
+    res = await fetch(`${base}${path}`, {
       ...init,
       signal: controller.signal,
       headers: {
@@ -46,8 +78,12 @@ async function call<T>(server: string, path: string, token: string | null, init:
       },
     })
   } catch (e) {
+    const message = String(e)
+    if (/UnknownServiceException|CLEARTEXT communication|cleartext traffic.*not permitted/i.test(message)) {
+      throw new ApiError(HTTPS_REQUIRED_MESSAGE, 400)
+    }
     // Network failure or timeout: status 0, always retryable.
-    throw new ApiError(controller.signal.aborted ? 'Request timed out' : `Network error: ${String(e)}`, 0)
+    throw new ApiError(controller.signal.aborted ? 'Request timed out' : `Network error: ${message}`, 0)
   } finally {
     clearTimeout(timer)
   }

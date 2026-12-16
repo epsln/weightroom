@@ -1,4 +1,4 @@
-import { ApiError, normalizeServer, type Api, type WorkoutUpload } from './api'
+import { ApiError, validateServer, type Api, type WorkoutUpload } from './api'
 import { persistedStore, type Store } from './store'
 
 /**
@@ -37,7 +37,7 @@ export function createQueue(store: Store<PendingUpload[]>) {
 
   const enqueue = async (id: string, body: WorkoutUpload, server: string): Promise<void> => {
     await store.ready
-    const destination = normalizeServer(server)
+    const destination = validateServer(server)
     store.set((q) => {
       const old = q.find((p) => p.id === id)
       if (old?.destination && old.destination !== destination) throw new Error('Workout belongs to another server')
@@ -58,7 +58,8 @@ export function createQueue(store: Store<PendingUpload[]>) {
 
   /** Called only after the user explicitly confirms ownership of legacy uploads. */
   const assignLegacy = (id: string, server: string) => {
-    store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination: normalizeServer(server), paused: !!p.paused, error: null } : p)))
+    const destination = validateServer(server)
+    store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination, paused: !!p.paused, error: null } : p)))
   }
 
   const resumeUpload = (id: string) => {
@@ -67,7 +68,8 @@ export function createQueue(store: Store<PendingUpload[]>) {
 
   /** Local history can know the destination even if a legacy queue record does not. */
   const attachDestination = (id: string, server: string) => {
-    store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination: normalizeServer(server), error: p.paused ? p.error : null } : p)))
+    const destination = validateServer(server)
+    store.set((q) => q.map((p) => (p.id === id && !p.destination ? { ...p, destination, error: p.paused ? p.error : null } : p)))
   }
 
   const restoreQueue = async (items: PendingUpload[]): Promise<void> => {
@@ -78,11 +80,12 @@ export function createQueue(store: Store<PendingUpload[]>) {
   /** Editing a completed workout only uploads to the server that originally owned it. */
   const replaceUpload = async (id: string, body: WorkoutUpload, destination: string): Promise<void> => {
     await store.ready
+    const target = validateServer(destination)
     store.set((q) => {
       const old = q.find((p) => p.id === id)
-      if (old && old.destination && old.destination !== destination) throw new Error('Pending upload belongs to a different server')
+      if (old && old.destination && old.destination !== target) throw new Error('Pending upload belongs to a different server')
       if (old && !old.destination) return q.map((p) => (p.id === id ? { ...p, body, revision: (p.revision ?? 0) + 1, paused: true, error: 'Assign the original server before uploading this correction' } : p))
-      const item: PendingUpload = { id, body, destination, attempts: 0, lastTriedAt: null, error: null, revision: (old?.revision ?? 0) + 1, paused: old?.paused }
+      const item: PendingUpload = { id, body, destination: target, attempts: 0, lastTriedAt: null, error: null, revision: (old?.revision ?? 0) + 1, paused: old?.paused }
       return [...q.filter((p) => p.id !== id), item]
     })
   }
@@ -96,7 +99,7 @@ export function createQueue(store: Store<PendingUpload[]>) {
 
   /** Upload pending workouts in order. Stops at the first network error. */
   const flush = async (api: Api, server: string, isActive: () => boolean, { retryFailed = false } = {}): Promise<FlushResult> => {
-    const destination = normalizeServer(server)
+    const destination = validateServer(server)
     if (!isActive()) return { sent: 0, remaining: 0, offline: false }
     const currentGeneration = generation
     while (flushing) {

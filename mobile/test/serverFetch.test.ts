@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ApiError, type Api } from '../src/lib/api'
-import { fetchServerData } from '../src/lib/serverFetch'
+import { fetchServerData, ImportCancelled } from '../src/lib/serverFetch'
 import type { Profile, ProgramInput, ProgramSummary, SessionDetail, SessionSummary } from '../src/lib/types'
 
 const profile = { units: 'kg', name: 'Alex', plate_step_kg: 2.5 } as unknown as Profile
@@ -65,6 +65,24 @@ test('an authentication failure fails the import too', async () => {
     },
   })
   await assert.rejects(fetchServerData(api, new Set()), /Could not import training maxes: Unauthorized/)
+})
+
+test('an import stops when the attempt is cancelled', async () => {
+  let sessionCalls = 0
+  const api = fakeApi({
+    sessions: async () => {
+      sessionCalls++
+      return { total: 0, items: [] as SessionSummary[] }
+    },
+  })
+  let active = true
+  await assert.rejects(
+    fetchServerData(api, new Set(), (msg) => {
+      if (msg === 'Reading history…') active = false
+    }, () => active),
+    (e: unknown) => e instanceof ImportCancelled,
+  )
+  assert.equal(sessionCalls, 0)
 })
 
 test('sessions are paged, known ones skipped, and programs exported', async () => {
