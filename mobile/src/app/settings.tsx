@@ -6,15 +6,18 @@ import * as Sharing from 'expo-sharing'
 import { useState } from 'react'
 import { Alert, ScrollView, View } from 'react-native'
 import { useAuth } from '@/lib/auth'
+import { todayLocal } from '@/lib/domain/dates'
 import { collectBackup, parseBackup, replaceBackup } from '@/lib/backup'
+import { fmtWeight, parseNum, toKg } from '@/lib/format'
 import { errorMessage, mutate, query, useProfile, useQuery } from '@/lib/local'
 import { queueStore, restoreQueue, suspendUploads, waitForUploads } from '@/lib/queue'
-import { defaultLiftMap, updateProfile, type LiftMap } from '@/lib/repo/profile'
+import { defaultLiftMap, updateProfile, type LiftMap, type ProfilePatch, type ProfileSex } from '@/lib/repo/profile'
 import { scalar } from '@/lib/repo/sql'
+import { setBodyweight } from '@/lib/repo/stats'
 import { importFromServer } from '@/lib/serverImport'
 import { useStore } from '@/lib/store'
 import { draftStore } from '@/lib/workout'
-import { Button, Card, Chip, T, styles } from '@/components/ui'
+import { Button, Card, Chip, Field, T, styles } from '@/components/ui'
 
 export default function Settings() {
   const profile = useProfile()
@@ -26,16 +29,36 @@ export default function Settings() {
       sessions: (await scalar<number>(db, 'SELECT COUNT(*) FROM sessions')) ?? 0,
       programs: (await scalar<number>(db, 'SELECT COUNT(*) FROM programs')) ?? 0,
       exercises: (await db.getAllAsync<{ name: string }>('SELECT name FROM exercises ORDER BY name COLLATE NOCASE', [])).map((e) => e.name),
+      bodyweight: await scalar<number>(db, 'SELECT kg FROM bodyweight ORDER BY date DESC LIMIT 1'),
     }),
     [],
   )
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<string>()
   const [err, setErr] = useState<string>()
+  const [name, setName] = useState(profile.name ?? '')
+  const [weightEdit, setWeightEdit] = useState<string | null>(null)
+  const latestWeight = counts?.bodyweight != null ? fmtWeight(counts.bodyweight, profile.units) : ''
 
+  const saveName = () => void mutate((db) => updateProfile(db, { name })).catch((e) => setErr(errorMessage(e)))
+  const setSex = (sex: ProfileSex) => {
+    const patch: ProfilePatch = sex === 'other' ? { sex, dots_formula: profile.dots_formula } : { sex, dots_formula: sex }
+    void mutate((db) => updateProfile(db, patch)).catch((e) => setErr(errorMessage(e)))
+  }
+  const setDots = (dots_formula: 'm' | 'f') => {
+    const patch: ProfilePatch = profile.sex === 'other' ? { sex: 'other', dots_formula } : { dots_formula }
+    void mutate((db) => updateProfile(db, patch)).catch((e) => setErr(errorMessage(e)))
+  }
+  const saveWeight = () => {
+    const v = parseNum(weightEdit ?? latestWeight)
+    if (v == null || v <= 0) return setErr('Enter a valid bodyweight.')
+    const kg = Math.round(toKg(v, profile.units) * 100) / 100
+    if (!(kg > 0 && kg < 500)) return setErr('That weight looks wrong.')
+    void mutate((db) => setBodyweight(db, todayLocal(), kg))
+      .then(() => { setWeightEdit(null); setErr(undefined) })
+      .catch((e) => setErr(errorMessage(e)))
+  }
   const setUnits = (units: 'kg' | 'lb') => void mutate((db) => updateProfile(db, { units })).catch((e) => setErr(errorMessage(e)))
-  const setDots = (dots_formula: 'm' | 'f') =>
-    void mutate((db) => updateProfile(db, { dots_formula })).catch((e) => setErr(errorMessage(e)))
   const setLift = (name: string, lift: keyof LiftMap | null) => {
     const next: LiftMap = { squat: [], bench: [], deadlift: [] }
     for (const kind of ['squat', 'bench', 'deadlift'] as const) next[kind] = profile.lift_map[kind].filter((n) => n.toLowerCase() !== name.toLowerCase())
@@ -119,16 +142,48 @@ export default function Settings() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Card>
+        <T style={styles.h2}>Personal info</T>
+        <View style={[styles.row, { alignItems: 'flex-end' }]}>
+          <View style={{ flex: 1 }}>
+            <Field label="Name" value={name} onChangeText={setName} maxLength={60} />
+          </View>
+          <Button variant="ghost" title="Save" onPress={saveName} />
+        </View>
+        <T small muted>Gender</T>
+        <View style={styles.wrap}>
+          <Chip label="Male" active={profile.sex === 'm'} onPress={() => setSex('m')} />
+          <Chip label="Female" active={profile.sex === 'f'} onPress={() => setSex('f')} />
+          <Chip label="Other" active={profile.sex === 'other'} onPress={() => setSex('other')} />
+        </View>
+        {(profile.sex === 'other' || profile.sex == null) && (
+          <>
+            <T small muted>DOTS formula</T>
+            <View style={styles.wrap}>
+              <Chip label="Men" active={profile.dots_formula === 'm'} onPress={() => setDots('m')} />
+              <Chip label="Women" active={profile.dots_formula === 'f'} onPress={() => setDots('f')} />
+            </View>
+          </>
+        )}
+        <View style={[styles.row, { alignItems: 'flex-end' }]}>
+          <View style={{ flex: 1 }}>
+            <Field
+              label={`Bodyweight (${profile.units})`}
+              value={weightEdit ?? latestWeight}
+              onChangeText={setWeightEdit}
+              keyboardType="decimal-pad"
+            />
+          </View>
+          <Button variant="ghost" title="Save" onPress={saveWeight} />
+        </View>
+        <T small muted>Saves as today&apos;s bodyweight.</T>
+      </Card>
+
+      <Card>
         <T style={styles.h2}>Preferences</T>
         <T small muted>Units</T>
         <View style={styles.wrap}>
           <Chip label="kg" active={profile.units === 'kg'} onPress={() => setUnits('kg')} />
           <Chip label="lb" active={profile.units === 'lb'} onPress={() => setUnits('lb')} />
-        </View>
-        <T small muted>DOTS formula</T>
-        <View style={styles.wrap}>
-          <Chip label="Men" active={profile.dots_formula === 'm'} onPress={() => setDots('m')} />
-          <Chip label="Women" active={profile.dots_formula === 'f'} onPress={() => setDots('f')} />
         </View>
         <Button variant="ghost" title="Training maxes & plate step" onPress={() => router.push('/training-maxes')} />
       </Card>

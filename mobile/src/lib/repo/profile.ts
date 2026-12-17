@@ -2,12 +2,15 @@
 import { DEFAULT_LIFT_MAP } from '../domain/config'
 import type { Lift, Units } from '../types'
 import { LIFTS } from '../types'
-import { nowIso, outbox, type Sql } from './sql'
+import { nowIso, outbox, RepoError, type Sql } from './sql'
 
 export type LiftMap = Record<Lift, string[]>
 
+export type ProfileSex = 'm' | 'f' | 'other'
+
 export interface LocalProfile {
   name: string | null
+  sex: ProfileSex | null
   units: Units
   plate_step_kg: number
   dots_formula: 'm' | 'f'
@@ -17,6 +20,7 @@ export interface LocalProfile {
 
 interface Row {
   name: string | null
+  sex: ProfileSex | null
   units: Units
   plate_step_kg: number
   dots_formula: 'm' | 'f'
@@ -46,6 +50,7 @@ export async function getProfile(db: Sql): Promise<LocalProfile> {
   const r = await row(db)
   return {
     name: r.name,
+    sex: r.sex ?? null,
     units: r.units,
     plate_step_kg: r.plate_step_kg || 2.5,
     dots_formula: r.dots_formula,
@@ -73,6 +78,7 @@ export async function plateStep(db: Sql): Promise<number> {
 
 export interface ProfilePatch {
   name?: string | null
+  sex?: ProfileSex | null
   units?: Units
   plate_step_kg?: number | null
   dots_formula?: 'm' | 'f'
@@ -87,12 +93,19 @@ export interface ProfilePatch {
 export async function updateProfile(db: Sql, patch: ProfilePatch): Promise<boolean> {
   const fields: Record<string, string | number | null> = {}
   if ('name' in patch) fields.name = patch.name?.trim() || null
+  if ('sex' in patch) {
+    if (patch.sex != null && !['m', 'f', 'other'].includes(patch.sex)) throw new RepoError('Invalid gender', 422)
+    fields.sex = patch.sex ?? null
+  }
   if (patch.units) fields.units = patch.units
   if (patch.plate_step_kg != null) {
     if (!(patch.plate_step_kg > 0 && patch.plate_step_kg <= 50)) throw new Error('Plate step must be between 0 and 50 kg')
     fields.plate_step_kg = patch.plate_step_kg
   }
   if (patch.dots_formula) fields.dots_formula = patch.dots_formula
+  // Same rule as the backend: M/F determines the DOTS formula; Other needs an explicit one.
+  if (patch.sex === 'm' || patch.sex === 'f') fields.dots_formula = patch.sex
+  else if (patch.sex === 'other' && !patch.dots_formula) throw new RepoError("Choose a DOTS formula (m or f) when sex is 'other'", 422)
   let liftChanged = false
   if (patch.lift_map) {
     const assigned = new Set<string>()

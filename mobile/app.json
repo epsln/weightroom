@@ -10,7 +10,13 @@
     "ios": {
       "supportsTablet": false,
       "buildNumber": "1",
-      "bundleIdentifier": "io.github.epsln.weightroom"
+      "bundleIdentifier": "io.github.epsln.weightroom",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
       "package": "io.github.epsln.weightroom",

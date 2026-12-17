@@ -11,6 +11,7 @@ import type {
   AmrapRule,
   Enrollment,
   Id,
+  Lift,
   NextExercise,
   NextWorkout,
   Prescription,
@@ -460,6 +461,31 @@ export function setSpecs(rx: Prescription | RxIn): Spec[] {
 }
 
 // --- enrollment ------------------------------------------------------------------------
+
+export interface TrainingMaxRequirement {
+  exercise_id: Id
+  exercise: string
+  lift: Lift | null
+  weight_kg: number | null
+}
+
+/** Exercises that use a %-of-TM set in the program, with their current (previous cycle) TM. */
+export async function trainingMaxRequirements(db: Sql, programId: Id): Promise<TrainingMaxRequirement[]> {
+  const out = new Map<Id, TrainingMaxRequirement>()
+  for (const day of await days(db, programId)) {
+    for (const rx of day.prescriptions) {
+      if (out.has(rx.exercise_id)) continue
+      if (!setSpecs(rx).some((x) => x.progression_type === 'pct_1rm')) continue
+      out.set(rx.exercise_id, {
+        exercise_id: rx.exercise_id,
+        exercise: rx.exercise,
+        lift: rx.lift,
+        weight_kg: await trainingMax(db, rx.exercise_id),
+      })
+    }
+  }
+  return [...out.values()]
+}
 
 /** Exercises with a %-of-TM set but no training max. */
 export async function missingTrainingMaxes(db: Sql, programId: Id): Promise<string[]> {

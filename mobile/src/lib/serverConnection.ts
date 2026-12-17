@@ -1,4 +1,4 @@
-import { createApi, isHttpsServer, login, normalizeServer, validateServer, type Api } from './api'
+import { createApi, login, validateServer, type Api } from './api'
 
 /** Optional connection to a Weightroom server. The app works without one. */
 export interface ServerSession {
@@ -28,16 +28,14 @@ export class CancelledConnection extends Error {
   }
 }
 
-/** Read a persisted session, rejecting legacy plain-HTTP addresses. */
+/** Read a persisted session; scheme-less legacy addresses default to HTTPS. */
 export function parseStoredSession(raw: string | null): ServerSession | null {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as Partial<ServerSession> | null
     if (!parsed || typeof parsed.server !== 'string') return null
     if (typeof parsed.token !== 'string' && parsed.token !== null) return null
-    const server = normalizeServer(parsed.server)
-    if (!isHttpsServer(server)) return null
-    return { server, token: parsed.token }
+    return { server: validateServer(parsed.server), token: parsed.token }
   } catch {
     return null
   }

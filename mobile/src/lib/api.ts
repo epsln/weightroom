@@ -24,9 +24,14 @@ export class ApiError extends Error {
 
 const TIMEOUT_MS = 15000
 
-export const HTTPS_REQUIRED_MESSAGE =
-  'Weightroom requires HTTPS to connect to a server. Use an https:// address. ' +
-  'For a self-hosted server, enable the HTTPS profile (Caddy) and install its root certificate on this phone (see README → HTTPS).'
+export const PLAINTEXT_HTTP_WARNING =
+  'This connection is not encrypted (http://). Passwords and workout data are sent in plaintext. Only use it on a trusted network.'
+
+export const PLAINTEXT_TLS_MESSAGE =
+  'The server answered with plain HTTP on this address instead of HTTPS. Use http:// in the address for a trusted self-hosted server, or connect to the HTTPS port (usually 443, Caddy).'
+
+export const CLEARTEXT_BLOCKED_MESSAGE =
+  'This app build or network policy blocks plain HTTP. Use an https:// address, or connect to the server over HTTPS.'
 
 export function normalizeServer(url: string): string {
   let u = url.trim()
@@ -36,16 +41,15 @@ export function normalizeServer(url: string): string {
   return u
 }
 
-export function isHttpsServer(server: string): boolean {
+export function isInsecureServer(server: string): boolean {
   try {
-    const parsed = new URL(normalizeServer(server))
-    return parsed.protocol === 'https:' && !!parsed.hostname
+    return new URL(normalizeServer(server)).protocol === 'http:'
   } catch {
     return false
   }
 }
 
-/** Validate and normalize a server address. Plain HTTP is rejected with guidance. */
+/** Validate and normalize a server address. Scheme-less addresses default to HTTPS. */
 export function validateServer(url: string): string {
   const server = normalizeServer(url)
   let parsed: URL
@@ -54,9 +58,8 @@ export function validateServer(url: string): string {
   } catch {
     throw new ApiError('Enter a valid server address, for example https://weightroom.example.com', 400)
   }
-  if (parsed.protocol === 'http:') throw new ApiError(HTTPS_REQUIRED_MESSAGE, 400)
-  if (parsed.protocol !== 'https:' || !parsed.hostname) {
-    throw new ApiError('Server address must be an https:// URL, for example https://weightroom.example.com', 400)
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) {
+    throw new ApiError('Server address must be an http:// or https:// URL, for example https://weightroom.example.com', 400)
   }
   return server
 }
@@ -80,7 +83,10 @@ async function call<T>(server: string, path: string, token: string | null, init:
   } catch (e) {
     const message = String(e)
     if (/UnknownServiceException|CLEARTEXT communication|cleartext traffic.*not permitted/i.test(message)) {
-      throw new ApiError(HTTPS_REQUIRED_MESSAGE, 400)
+      throw new ApiError(CLEARTEXT_BLOCKED_MESSAGE, 400)
+    }
+    if (/unable to parse TLS packet header|first record does not look like a TLS handshake|wrong version number|SSL_ERROR.*plaintext/i.test(message)) {
+      throw new ApiError(PLAINTEXT_TLS_MESSAGE, 400)
     }
     // Network failure or timeout: status 0, always retryable.
     throw new ApiError(controller.signal.aborted ? 'Request timed out' : `Network error: ${message}`, 0)

@@ -21,7 +21,7 @@ const pending: PendingConnection = {
 
 const summary: ImportSummary = { sessions: 2, programs: 1, trainingMaxes: 3, bodyweight: 4, unsupported: [] }
 
-test('stored HTTPS sessions load, but legacy HTTP sessions are rejected', () => {
+test('stored HTTPS and explicit HTTP sessions load, while invalid ones are rejected', () => {
   assert.deepEqual(parseStoredSession(JSON.stringify({ server: 'https://weightroom.example.com', token: 't' })), {
     server: 'https://weightroom.example.com',
     token: 't',
@@ -30,7 +30,11 @@ test('stored HTTPS sessions load, but legacy HTTP sessions are rejected', () => 
     server: 'https://weightroom.example.com',
     token: null,
   })
-  assert.equal(parseStoredSession(JSON.stringify({ server: 'http://weightroom.example.com', token: 't' })), null)
+  assert.deepEqual(parseStoredSession(JSON.stringify({ server: 'http://192.168.1.10:8000/', token: 't' })), {
+    server: 'http://192.168.1.10:8000',
+    token: 't',
+  })
+  assert.equal(parseStoredSession(JSON.stringify({ server: 'ftp://weightroom.example.com', token: 't' })), null)
   assert.equal(parseStoredSession('not json'), null)
 })
 

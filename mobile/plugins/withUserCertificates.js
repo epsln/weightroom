@@ -1,7 +1,8 @@
 // Lets the Android app trust user-installed CA certificates, such as the root
-// certificate of Caddy's internal CA (WEIGHTROOM_TLS=internal). Android 7+ apps
-// only trust system CAs by default. iOS trusts a profile-installed CA once it
-// is enabled under Settings > General > About > Certificate Trust Settings.
+// certificate of Caddy's internal CA (WEIGHTROOM_TLS=internal), and allows explicit
+// http:// self-hosted servers on trusted networks. Android 7+ apps only trust system
+// CAs by default. iOS trusts a profile-installed CA once it is enabled under
+// Settings > General > About > Certificate Trust Settings.
 const fs = require('fs/promises')
 const path = require('path')
 const { withAndroidManifest, withDangerousMod } = require('expo/config-plugins')
@@ -21,8 +22,8 @@ module.exports = function withUserCertificates(config) {
   config = withDangerousMod(config, [
     'android',
     async (cfg) => {
-      // Release builds: HTTPS only. Debug builds also allow HTTP, which the Metro dev server needs.
-      for (const [variant, cleartext] of [['main', false], ['debug', true]]) {
+      // Explicit http:// self-hosted servers are supported on trusted networks, and the Metro dev server needs HTTP too.
+      for (const [variant, cleartext] of [['main', true], ['debug', true]]) {
         const dir = path.join(cfg.modRequest.platformProjectRoot, `app/src/${variant}/res/xml`)
         await fs.mkdir(dir, { recursive: true })
         await fs.writeFile(path.join(dir, 'network_security_config.xml'), xml(cleartext))

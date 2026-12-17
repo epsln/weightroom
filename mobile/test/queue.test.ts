@@ -59,9 +59,10 @@ test('a server address is normalized when the upload is queued', async () => {
   assert.equal(read()[0]!.destination, A)
 })
 
-test('plain HTTP servers and legacy HTTP destinations are never used for uploads', async () => {
-  const { queue } = newQueue()
-  await assert.rejects(queue.enqueue('wr-http', upload('HTTP'), 'http://a.example.com'), /HTTPS/)
+test('explicit HTTP servers and legacy HTTP destinations are normalized and used for uploads', async () => {
+  const { queue, read } = newQueue()
+  await queue.enqueue('wr-http', upload('HTTP'), 'http://a.example.com/')
+  assert.equal(read()[0]!.destination, 'http://a.example.com')
 
   queue.store.set([
     { id: 'wr-old-http', body: upload('Old HTTP'), destination: 'http://a.example.com', attempts: 0, error: null, lastTriedAt: null, paused: false },
@@ -69,10 +70,10 @@ test('plain HTTP servers and legacy HTTP destinations are never used for uploads
   const sent: string[] = []
   const api = fakeApi(async (id) => { sent.push(id) })
 
-  await assert.rejects(queue.flush(api, 'http://a.example.com', () => true), /HTTPS/)
-  const result = await queue.flush(api, A, () => true)
-  assert.equal(result.sent, 0)
-  assert.deepEqual(sent, [])
+  const result = await queue.flush(api, 'http://a.example.com', () => true)
+  assert.equal(result.sent, 1)
+  assert.deepEqual(sent, ['wr-old-http'])
+  assert.equal((await queue.flush(api, A, () => true)).sent, 0)
 })
 
 test('legacy entries are never uploaded to a different server without explicit assignment', async () => {

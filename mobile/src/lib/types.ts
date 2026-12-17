@@ -9,6 +9,7 @@ export type SetType = 'working' | 'amrap' | 'dropset'
 
 export interface Profile {
   name: string | null
+  sex?: 'm' | 'f' | 'other' | null
   units: Units
   plate_step_kg: number
   dots_formula?: 'm' | 'f'

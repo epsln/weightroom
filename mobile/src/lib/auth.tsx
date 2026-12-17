@@ -26,7 +26,6 @@ function load(): ServerSession | null {
     if (!raw) return null
     const s = parseStoredSession(raw)
     if (!s) {
-      // Older app versions could store plain HTTP servers: require reconnecting over HTTPS.
       void SecureStore.deleteItemAsync(KEY)
       return null
     }

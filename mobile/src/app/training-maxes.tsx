@@ -3,7 +3,7 @@ import { FlatList, Pressable, View } from 'react-native'
 import type { LibraryExercise, TrainingMax } from '@/lib/api'
 import { fmtWeight, parseNum, toKg } from '@/lib/format'
 import { errorMessage, mutate, useProfile, useQuery } from '@/lib/local'
-import { deleteTrainingMax, listLibrary, listTrainingMaxes, setTrainingMax } from '@/lib/repo/exercises'
+import { createExercise, deleteTrainingMax, listLibrary, listTrainingMaxes, setTrainingMax } from '@/lib/repo/exercises'
 import { updateProfile } from '@/lib/repo/profile'
 import type { Sql } from '@/lib/repo/sql'
 import { Button, Card, Field, T, colors, styles } from '@/components/ui'
@@ -20,6 +20,7 @@ export default function TrainingMaxes() {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [err, setErr] = useState<string>()
+  const [creating, setCreating] = useState(false)
 
   const saveStep = async () => {
     const v = parseNum(step)
@@ -35,6 +36,22 @@ export default function TrainingMaxes() {
 
   const byId = useMemo(() => new Map(tms.map((t) => [t.exercise_id, t])), [tms])
   const query = q.trim().toLowerCase()
+  const canCreate = query.length > 0 && !library.some((e) => e.name.toLowerCase() === query)
+  const create = async () => {
+    const name = q.trim()
+    if (!name || creating) return
+    setCreating(true)
+    setErr(undefined)
+    try {
+      const ex = await mutate((db) => createExercise(db, { name }))
+      setQ(ex.name)
+      setOpen(ex.id)
+    } catch (e) {
+      setErr(errorMessage(e))
+    } finally {
+      setCreating(false)
+    }
+  }
   // Exercises with a TM first, then mapped lifts, then the rest (only when searching).
   const list = useMemo(() => {
     const items = library.filter((e) => (query ? e.name.toLowerCase().includes(query) : byId.has(e.id) || e.lift))
@@ -58,6 +75,9 @@ export default function TrainingMaxes() {
             <Button variant="ghost" title="Save" onPress={saveStep} />
           </View>
           <Field value={q} onChangeText={setQ} placeholder="Search all exercises" autoCorrect={false} />
+          {canCreate && (
+            <Button variant="ghost" title={`Create exercise “${q.trim()}”`} loading={creating} onPress={() => void create()} />
+          )}
           {err && <T style={styles.error}>{err}</T>}
         </View>
       }
