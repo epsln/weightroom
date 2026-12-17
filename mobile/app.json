@@ -3,14 +3,20 @@
     "name": "Weightroom",
     "slug": "weightroom",
     "scheme": "weightroom",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": false,
       "buildNumber": "1",
-      "bundleIdentifier": "io.github.epsln.weightroom"
+      "bundleIdentifier": "io.github.epsln.weightroom",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
       "package": "io.github.epsln.weightroom",

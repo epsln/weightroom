@@ -7,6 +7,13 @@ import type { BodyweightEntry, Profile, ProgramInput, ProgramSummary, SessionDet
 
 const PAGE = 100
 
+export class ImportCancelled extends Error {
+  constructor() {
+    super('Import cancelled')
+    this.name = 'ImportCancelled'
+  }
+}
+
 export interface ServerData {
   profile: Profile
   sessions: (SessionDetail & { finished_at: string })[]
@@ -17,13 +24,24 @@ export interface ServerData {
   unsupported: string[]
 }
 
-export async function fetchServerData(api: Api, known: ReadonlySet<string>, progress?: (msg: string) => void): Promise<ServerData> {
+export async function fetchServerData(
+  api: Api,
+  known: ReadonlySet<string>,
+  progress?: (msg: string) => void,
+  isActive?: () => boolean,
+): Promise<ServerData> {
+  const ensureActive = () => {
+    if (isActive && !isActive()) throw new ImportCancelled()
+  }
+  ensureActive()
   progress?.('Reading profile…')
   const profile = await api.profile()
+  ensureActive()
 
   progress?.('Reading history…')
   const summaries: SessionSummary[] = []
   for (let offset = 0; ; offset += PAGE) {
+    ensureActive()
     const page = await api.sessions(PAGE, offset)
     summaries.push(...page.items)
     if (page.items.length < PAGE || summaries.length >= page.total) break
@@ -31,16 +49,19 @@ export async function fetchServerData(api: Api, known: ReadonlySet<string>, prog
   const todo = summaries.filter((s) => !known.has(s.id))
   const sessions: (SessionDetail & { finished_at: string })[] = []
   for (const [i, s] of todo.entries()) {
+    ensureActive()
     if (i % 10 === 0) progress?.(`Downloading workouts ${i + 1}-${Math.min(i + 10, todo.length)} of ${todo.length}…`)
     sessions.push({ ...(await api.session(s.id)), finished_at: s.finished_at })
   }
 
   const unsupported: string[] = []
   const category = async <T>(name: string, fetcher: () => Promise<T>): Promise<T | null> => {
+    ensureActive()
     progress?.(`Reading ${name}…`)
     try {
       return await fetcher()
     } catch (e) {
+      if (e instanceof ImportCancelled) throw e
       // A 404 is the server's answer for routes it does not have: too old, not a failure.
       if (e instanceof ApiError && e.status === 404) {
         unsupported.push(name)
@@ -50,10 +71,17 @@ export async function fetchServerData(api: Api, known: ReadonlySet<string>, prog
     }
   }
   const bodyweight = (await category('bodyweight', () => api.bodyweight())) ?? []
+  ensureActive()
   const trainingMaxes = (await category('training maxes', () => api.trainingMaxes())) ?? []
+  ensureActive()
   const programs = (await category('programs', () => api.programs())) ?? []
+  ensureActive()
   const exports: { summary: ProgramSummary; body: ProgramInput }[] = []
-  for (const p of programs) exports.push({ summary: p, body: await api.exportProgram(p.id) })
+  for (const p of programs) {
+    ensureActive()
+    exports.push({ summary: p, body: await api.exportProgram(p.id) })
+  }
+  ensureActive()
 
   return { profile, sessions, bodyweight, trainingMaxes, programs: exports, unsupported }
 }

@@ -3,10 +3,13 @@ import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
 import { View } from 'react-native'
 import { AuthProvider } from '@/lib/auth'
-import { useProfile } from '@/lib/local'
+import { mutate, useProfile } from '@/lib/local'
 import { importLegacyQueue } from '@/lib/migrateLegacy'
+import { seed } from '@/lib/repo/exercises'
 import { recoverRestore } from '@/lib/restoreRecovery'
 import { Button, T, colors, styles } from '@/components/ui'
+
+export const unstable_settings = { anchor: '(tabs)' }
 
 export default function RootLayout() {
   return (
@@ -21,14 +24,19 @@ function RootStack() {
   const profile = useProfile()
   const [restoring, setRestoring] = useState(true)
   const [restoreError, setRestoreError] = useState<string | null>(null)
+  // Restore recovery and the legacy queue import must finish before default exercises are seeded.
+  const prepare = async () => {
+    await recoverRestore()
+    await importLegacyQueue().catch(() => {})
+    await mutate((db) => seed(db, { outbox: false }))
+  }
   // One retry re-runs every startup step, including the restore recovery and the profile query.
   const retry = () => {
     setRestoreError(null)
     setRestoring(true)
-    void recoverRestore().then(() => {
+    void prepare().then(() => {
       setRestoring(false)
       profile.retry()
-      void importLegacyQueue().catch(() => {})
     }, (e: unknown) => {
       setRestoreError(e instanceof Error ? e.message : String(e))
       setRestoring(false)
@@ -36,9 +44,8 @@ function RootStack() {
   }
   useEffect(() => {
     let active = true
-    void recoverRestore().then(() => {
+    void prepare().then(() => {
       if (active) setRestoring(false)
-      void importLegacyQueue().catch(() => {})
     }, (e: unknown) => {
       if (active) {
         setRestoreError(e instanceof Error ? e.message : String(e))
@@ -83,7 +90,7 @@ function RootStack() {
         contentStyle: { backgroundColor: colors.bg },
       }}
     >
-      <Stack.Protected guard={profile.onboarded}>
+      <Stack.Protected guard={profile.onboarded} redirectTo="/welcome">
         <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Weightroom' }} />
         <Stack.Screen name="workout" options={{ title: 'Workout', gestureEnabled: false }} />
         <Stack.Screen name="exercise-picker" options={{ title: 'Add exercise', presentation: 'modal' }} />
@@ -97,7 +104,7 @@ function RootStack() {
         <Stack.Screen name="training-maxes" options={{ title: 'Training maxes' }} />
         <Stack.Screen name="settings" options={{ title: 'Settings' }} />
       </Stack.Protected>
-      <Stack.Protected guard={!profile.onboarded}>
+      <Stack.Protected guard={!profile.onboarded} redirectTo="/(tabs)">
         <Stack.Screen name="welcome" options={{ headerShown: false }} />
       </Stack.Protected>
       <Stack.Screen name="server" options={{ title: 'Server', presentation: 'modal' }} />

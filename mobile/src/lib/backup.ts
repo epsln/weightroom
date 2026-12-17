@@ -5,6 +5,7 @@ import type { Draft } from './workout'
 import type { PendingUpload } from './queue'
 
 export const BACKUP_FORMAT = 'weightroom.backup/v1'
+const SUPPORTED_SCHEMAS = [2, SCHEMA_VERSION]
 // Parent tables precede dependent rows, so restored foreign keys are checked throughout.
 export const TABLES = ['profile', 'exercises', 'programs', 'program_days', 'program_prescriptions', 'enrollments', 'training_maxes', 'bodyweight', 'sessions', 'sets', 'outbox', 'tombstones', 'sync_state'] as const
 type Table = (typeof TABLES)[number]
@@ -30,7 +31,7 @@ export async function collectBackup(db: Sql, draft: Draft | null, queue: Pending
 export function parseBackup(value: unknown): Backup {
   if (!value || typeof value !== 'object') throw new Error('Invalid backup file')
   const backup = value as Backup
-  if (backup.format !== BACKUP_FORMAT || backup.schema !== SCHEMA_VERSION) throw new Error('Unsupported backup format or database version. Update the app or choose a compatible backup.')
+  if (backup.format !== BACKUP_FORMAT || !SUPPORTED_SCHEMAS.includes(backup.schema)) throw new Error('Unsupported backup format or database version. Update the app or choose a compatible backup.')
   if (!backup.tables || TABLES.some((t) => !Array.isArray(backup.tables[t]))) throw new Error('Backup has missing tables')
   if (Object.keys(backup.tables).some((t) => !TABLES.includes(t as Table))) throw new Error('Backup has unknown tables')
   if ('token' in backup || 'session' in backup) throw new Error('Backup contains unsupported authentication data')

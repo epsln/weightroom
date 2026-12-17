@@ -183,6 +183,8 @@ INSERT INTO profile (id, updated_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%SZ', '
 `,
   // 2: original upload destination survives after the pending queue entry is sent.
   `ALTER TABLE sessions ADD COLUMN upload_destination TEXT NULL;`,
+  // 3: profile gender (backend profile.sex); dots_formula stays the effective DOTS choice.
+  `ALTER TABLE profile ADD COLUMN sex TEXT NULL CHECK (sex IN ('m', 'f', 'other'));`,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length

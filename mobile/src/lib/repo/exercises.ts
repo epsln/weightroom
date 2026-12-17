@@ -8,7 +8,8 @@ import { liftEstimate } from './stats'
 import { newId, nowIso, outbox, RepoError, scalar, type Sql } from './sql'
 
 /** Add missing names to the library (case-insensitive). */
-export async function ensure(db: Sql, names: Iterable<string>): Promise<void> {
+export async function ensure(db: Sql, names: Iterable<string>, opts: { outbox?: boolean } = {}): Promise<void> {
+  const sync = opts.outbox ?? true
   let mapping: Record<string, Lift> | null = null
   for (const raw of names) {
     const name = raw.trim()
@@ -24,15 +25,15 @@ export async function ensure(db: Sql, names: Iterable<string>): Promise<void> {
       now,
       now,
     ])
-    await outbox(db, 'exercise', id, 'upsert')
+    if (sync) await outbox(db, 'exercise', id, 'upsert')
   }
 }
 
 /** Idempotent: add every known exercise name and refresh `lift` from the mapping. */
-export async function seed(db: Sql): Promise<void> {
+export async function seed(db: Sql, opts: { outbox?: boolean } = {}): Promise<void> {
   const names = (await db.getAllAsync<{ exercise: string }>('SELECT DISTINCT exercise FROM sets', [])).map((r) => r.exercise)
   const mapping = await exerciseToLift(db)
-  await ensure(db, [...names, ...Object.keys(DEFAULT_LIFT_MAP), ...Object.keys(mapping)])
+  await ensure(db, [...names, ...Object.keys(DEFAULT_LIFT_MAP), ...Object.keys(mapping)], { outbox: opts.outbox ?? false })
   for (const r of await db.getAllAsync<{ id: string; name: string; lift: Lift | null }>('SELECT id, name, lift FROM exercises', [])) {
     const lift = mapping[r.name.trim()] ?? null
     if (lift !== r.lift) await db.runAsync('UPDATE exercises SET lift = ? WHERE id = ?', [lift, r.id])
@@ -102,7 +103,7 @@ export async function createExercise(db: Sql, fields: ExerciseFields & { name: s
   )
   await outbox(db, 'exercise', id, 'upsert')
   await setLift(db, name, fields.lift ?? null)
-  await seed(db)
+  await seed(db, { outbox: false })
   return (await getExercise(db, id))!
 }
 
@@ -124,7 +125,7 @@ export async function updateExercise(db: Sql, id: Id, fields: ExerciseFields): P
   if ('lift' in fields || name !== ex.name) {
     await setLift(db, name, 'lift' in fields ? (fields.lift ?? null) : ex.lift, ex.name)
   }
-  await seed(db)
+  await seed(db, { outbox: false })
   return (await getExercise(db, id))!
 }
 

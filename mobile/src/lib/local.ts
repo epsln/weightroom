@@ -81,6 +81,7 @@ export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : St
 
 const DEFAULT_PROFILE: LocalProfile = {
   name: null,
+  sex: null,
   units: 'kg',
   plate_step_kg: 2.5,
   dots_formula: 'm',

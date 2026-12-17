@@ -4,8 +4,10 @@ import { Alert, Pressable, ScrollView, Share, View } from 'react-native'
 import { errorMessage, mutate, query, useProfile, useQuery } from '@/lib/local'
 import { describe } from '@/lib/programs'
 import * as programs from '@/lib/repo/programs'
+import { setTrainingMax } from '@/lib/repo/exercises'
 import type { Sql } from '@/lib/repo/sql'
 import { startProgramDay } from '@/components/startDay'
+import { TrainingMaxPrompt } from '@/components/TrainingMaxPrompt'
 import { Button, Card, T, colors, styles } from '@/components/ui'
 
 export default function ProgramDetail() {
@@ -15,6 +17,9 @@ export default function ProgramDetail() {
   const { data: program, error, loading } = useQuery((db) => programs.getProgram(db, id), [id])
   const [err, setErr] = useState<string>()
   const [busy, setBusy] = useState(false)
+  const [prompt, setPrompt] = useState<{ week: number; day: number; requirements: programs.TrainingMaxRequirement[] } | null>(null)
+  const [promptBusy, setPromptBusy] = useState(false)
+  const [promptErr, setPromptErr] = useState<string>()
 
   const run = async (fn: (db: Sql) => Promise<unknown>) => {
     setBusy(true)
@@ -37,10 +42,61 @@ export default function ProgramDetail() {
   }
   const enrolled = program.enrollment
 
+  const beginStart = async (week = 1, day = 1) => {
+    setBusy(true)
+    setErr(undefined)
+    setPromptErr(undefined)
+    try {
+      const requirements = await query((db) => programs.trainingMaxRequirements(db, program.id))
+      if (requirements.length) {
+        setPrompt({ week, day, requirements })
+        return
+      }
+      await mutate((db) => programs.enroll(db, program.id, week, day))
+    } catch (e) {
+      setErr(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmStart = async (updatesKg: Record<string, number>) => {
+    if (!prompt) return
+    setPromptBusy(true)
+    setPromptErr(undefined)
+    try {
+      await mutate(async (db) => {
+        for (const [exerciseId, weightKg] of Object.entries(updatesKg)) {
+          await setTrainingMax(db, exerciseId, { weight_kg: weightKg })
+        }
+        await programs.enroll(db, program.id, prompt.week, prompt.day)
+      })
+      setPrompt(null)
+    } catch (e) {
+      setPromptErr(errorMessage(e))
+    } finally {
+      setPromptBusy(false)
+    }
+  }
+
+  const skipStart = async () => {
+    if (!prompt) return
+    setPromptBusy(true)
+    setPromptErr(undefined)
+    try {
+      await mutate((db) => programs.enroll(db, program.id, prompt.week, prompt.day))
+      setPrompt(null)
+    } catch (e) {
+      setPromptErr(errorMessage(e))
+    } finally {
+      setPromptBusy(false)
+    }
+  }
+
   const enroll = () =>
     Alert.alert(`Start ${program.name}?`, 'Any other active program is stopped. You start at week 1, day 1 (tap a day to start elsewhere).', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Start', onPress: () => void run((db) => programs.enroll(db, program.id)) },
+      { text: 'Start', onPress: () => void beginStart() },
     ])
   const done = new Set(enrolled?.completed_day_ids ?? [])
   const dayActions = (d: { id: string; week_num: number; day_num: number }) => {
@@ -48,7 +104,7 @@ export default function ProgramDetail() {
     if (!enrolled) {
       Alert.alert(label, `Start ${program.name} from this day? Any other active program is stopped.`, [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Start here', onPress: () => void run((db) => programs.enroll(db, program.id, d.week_num, d.day_num)) },
+        { text: 'Start here', onPress: () => void beginStart(d.week_num, d.day_num) },
       ])
       return
     }
@@ -145,6 +201,22 @@ export default function ProgramDetail() {
         <Button variant="ghost" title="Share JSON" style={{ flex: 1 }} onPress={share} />
       </View>
       <Button variant="danger" title="Delete program" onPress={remove} />
+      {prompt && (
+        <TrainingMaxPrompt
+          programName={program.name}
+          requirements={prompt.requirements}
+          units={units}
+          busy={promptBusy}
+          error={promptErr}
+          onConfirm={(updates) => void confirmStart(updates)}
+          onSkip={() => void skipStart()}
+          onCancel={() => {
+            if (promptBusy) return
+            setPrompt(null)
+            setPromptErr(undefined)
+          }}
+        />
+      )}
     </ScrollView>
   )
 }
