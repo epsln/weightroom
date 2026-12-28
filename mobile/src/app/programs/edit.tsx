@@ -30,6 +30,7 @@ import {
   type ProgramDraft,
   type RxDraft,
   type SetRowDraft,
+  type StageDraft,
 } from '@/lib/programs'
 import { exercisePick, presetPick } from '@/lib/pickers'
 import { Button, Card, Chip, ChoiceSheet, Field, T, colors, styles } from '@/components/ui'
@@ -218,6 +219,11 @@ export default function ProgramBuilder() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Field label="Name" value={draft.name} onChangeText={(name) => set((p) => ({ ...p, name }))} maxLength={120} placeholder="e.g. 5/3/1 BBB" />
         <Field label="Description" value={draft.description} onChangeText={(description) => set((p) => ({ ...p, description }))} multiline maxLength={2000} />
+        <View style={styles.row}>
+          <Text style={styles.label}>Repeat program</Text>
+          <Chip label="Repeats continuously" active={draft.repeat} onPress={() => set((p) => ({ ...p, repeat: !p.repeat }))} />
+        </View>
+        {draft.repeat && <T small muted>After the last day it loops back to week 1, day 1. Automatic progression applies every session.</T>}
 
         <View style={{ gap: 6 }}>
           <Text style={styles.label}>Week</Text>
@@ -304,7 +310,7 @@ function RxEditor({ rx, units, tm, first, last, onChange, onMove, onSwap, onPres
     onChange((r) => ({ ...r, rows: r.rows.flatMap((x) => (x.key !== k ? [x] : opt(fn(x)))) }))
   const modes = amrapModes(rx)
   const amrapLoad = rx.amrapMode === 'load' && modes.includes('load')
-  const usesTm = rx.mode === 'custom' ? rx.rows.some((x) => x.load === 'pct_1rm') : rx.progression === 'pct_1rm'
+  const usesTm = rx.progression === 'staged' ? rx.stagedStartMode === 'tm' : rx.mode === 'custom' ? rx.rows.some((x) => x.load === 'pct_1rm') : rx.progression === 'pct_1rm'
 
   const remove = () =>
     Alert.alert(`Remove ${rx.exercise || 'exercise'}?`, undefined, [
@@ -324,48 +330,60 @@ function RxEditor({ rx, units, tm, first, last, onChange, onMove, onSwap, onPres
       </View>
 
       <View style={styles.row}>
-        <Chip label="Straight sets" active={rx.mode === 'straight'} onPress={() => rx.mode !== 'straight' && upd(fromRows(rx))} />
-        <Chip label="Set by set" active={rx.mode === 'custom'} onPress={() => rx.mode !== 'custom' && upd({ mode: 'custom', rows: rx.rows.length ? rx.rows : toRows(rx) })} />
+        {rx.progression !== 'staged' && (
+          <>
+            <Chip label="Straight sets" active={rx.mode === 'straight'} onPress={() => rx.mode !== 'straight' && upd(fromRows(rx))} />
+            <Chip label="Set by set" active={rx.mode === 'custom'} onPress={() => rx.mode !== 'custom' && upd({ mode: 'custom', rows: rx.rows.length ? rx.rows : toRows(rx) })} />
+          </>
+        )}
         <View style={{ flex: 1 }} />
         <Chip label="Presets" onPress={onPresets} />
       </View>
 
       {rx.mode === 'straight' ? (
         <>
-          <View style={styles.row}>
-            <Num label="Sets" value={rx.sets} onChange={(sets) => upd({ sets })} />
-            <Num label="Reps" value={rx.repMin} onChange={(repMin) => upd({ repMin })} />
-            <Num label="Max reps" value={rx.repMax} placeholder="–" onChange={(repMax) => upd({ repMax })} />
-          </View>
+          {rx.progression !== 'staged' && (
+            <View style={styles.row}>
+              <Num label="Sets" value={rx.sets} onChange={(sets) => upd({ sets })} />
+              <Num label="Reps" value={rx.repMin} onChange={(repMin) => upd({ repMin })} />
+              <Num label="Max reps" value={rx.repMax} placeholder="–" onChange={(repMax) => upd({ repMax })} />
+            </View>
+          )}
           <View style={styles.wrap}>
             {PROGRESSIONS.map((p) => (
               <Chip key={p.type} label={p.label} active={rx.progression === p.type}
                 onPress={() => upd({ progression: p.type, value: defaultValue(p.type, units) })} />
             ))}
           </View>
-          <View style={[styles.row, { alignItems: 'flex-end' }]}>
-            {amrapLoad ? (
-              <View style={{ flex: 1, paddingBottom: 10 }}>
-                <T small muted>Weight set by AMRAP tiers</T>
+          {rx.progression === 'staged' ? (
+            <StagedEditor rx={rx} units={units} onChange={upd} />
+          ) : (
+            <>
+              <View style={[styles.row, { alignItems: 'flex-end' }]}>
+                {amrapLoad ? (
+                  <View style={{ flex: 1, paddingBottom: 10 }}>
+                    <T small muted>Weight set by AMRAP tiers</T>
+                  </View>
+                ) : (
+                  <Num label={valueLabel(rx.progression, units)} value={rx.value} onChange={(value) => upd({ value })} decimal />
+                )}
+                <View style={[styles.wrap, { flex: 2, paddingBottom: 6 }]}>
+                  <Chip label="Straight" active={rx.setType === 'working'} onPress={() => upd({ setType: 'working' })} />
+                  <Chip label="Last AMRAP" active={rx.setType === 'amrap'} onPress={() => upd({ setType: 'amrap' })} />
+                </View>
               </View>
-            ) : (
-              <Num label={valueLabel(rx.progression, units)} value={rx.value} onChange={(value) => upd({ value })} decimal />
-            )}
-            <View style={[styles.wrap, { flex: 2, paddingBottom: 6 }]}>
-              <Chip label="Straight" active={rx.setType === 'working'} onPress={() => upd({ setType: 'working' })} />
-              <Chip label="Last AMRAP" active={rx.setType === 'amrap'} onPress={() => upd({ setType: 'amrap' })} />
-            </View>
-          </View>
-          {rx.progression === 'double' && (
-            <View style={{ gap: 6 }}>
-              <Text style={styles.label}>Add weight when</Text>
-              <View style={styles.wrap}>
-                {DOUBLE_TRIGGERS.map((t) => (
-                  <Chip key={t.type} label={t.label} active={rx.doubleTrigger === t.type} onPress={() => upd({ doubleTrigger: t.type })} />
-                ))}
-              </View>
-              <T small muted>{DOUBLE_TRIGGERS.find((t) => t.type === rx.doubleTrigger)?.help} Use Reps and Max reps for the range, e.g. 8 and 12.</T>
-            </View>
+              {rx.progression === 'double' && (
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.label}>Add weight when</Text>
+                  <View style={styles.wrap}>
+                    {DOUBLE_TRIGGERS.map((t) => (
+                      <Chip key={t.type} label={t.label} active={rx.doubleTrigger === t.type} onPress={() => upd({ doubleTrigger: t.type })} />
+                    ))}
+                  </View>
+                  <T small muted>{DOUBLE_TRIGGERS.find((t) => t.type === rx.doubleTrigger)?.help} Use Reps and Max reps for the range, e.g. 8 and 12.</T>
+                </View>
+              )}
+            </>
           )}
         </>
       ) : (
@@ -427,6 +445,87 @@ function RxEditor({ rx, units, tm, first, last, onChange, onMove, onSwap, onPres
       )}
     </Card>
   )
+}
+
+function StagedEditor({ rx, units, onChange }: {
+  rx: RxDraft
+  units: Units
+  onChange: (patch: Partial<RxDraft>) => void
+}) {
+  const setStage = (k: string, patch: Partial<StageDraft> | null) =>
+    onChange({ stagedStages: rx.stagedStages.flatMap((st) => (st.key !== k ? [st] : patch ? [{ ...st, ...patch }] : [])) })
+  const amrapOnly = rx.stagedAmrapTarget.trim() !== '' || rx.stagedFailDeload.trim() !== ''
+  return (
+    <View style={s.amrap}>
+      <Text style={styles.label}>Stages (automatic rep-scheme progression)</Text>
+      <View style={styles.row}>
+        <Text style={[s.head, { width: 44 }]}>#</Text>
+        <Text style={[s.head, { flex: 1 }]}>Sets</Text>
+        <Text style={[s.head, { flex: 1 }]}>Reps</Text>
+        <Text style={[s.head, { width: 70 }]}>AMRAP</Text>
+        <View style={s.cDel} />
+      </View>
+      {rx.stagedStages.map((st, i) => (
+        <View key={st.key} style={styles.row}>
+          <Text style={[s.idx, { width: 44, textAlign: 'center' }]}>{i + 1}</Text>
+          <TextInput style={[styles.input, s.cell, { flex: 1 }]} value={st.sets} onChangeText={(sets) => setStage(st.key, { sets })}
+            keyboardType="number-pad" selectTextOnFocus />
+          <TextInput style={[styles.input, s.cell, { flex: 1 }]} value={st.reps} onChangeText={(reps) => setStage(st.key, { reps })}
+            keyboardType="number-pad" selectTextOnFocus />
+          <View style={{ width: 70, alignItems: 'center' }}>
+            <Chip label={st.amrap ? 'AMRAP' : '—'} active={st.amrap} onPress={() => setStage(st.key, { amrap: !st.amrap })} />
+          </View>
+          <Pressable style={s.cDel} onPress={() => setStage(st.key, null)} hitSlop={6} accessibilityLabel={`Remove stage ${i + 1}`}>
+            <Text style={{ color: colors.danger, fontSize: 18 }}>×</Text>
+          </Pressable>
+        </View>
+      ))}
+      <View style={styles.row}>
+        <SmallAction
+          label="+ Stage"
+          onPress={() => {
+            const last = rx.stagedStages.at(-1)
+            onChange({
+              stagedStages: [...rx.stagedStages, {
+                key: key(), sets: last?.sets ?? '3', reps: last ? String(Math.max(1, (Number(last.reps) || 5) - 1)) : '5', amrap: last?.amrap ?? false,
+              }],
+            })
+          }}
+        />
+        <T small muted style={{ flex: 1, alignSelf: 'center' }}>On failure the next stage is used at the same weight.</T>
+      </View>
+      <View style={styles.row}>
+        <Num label={`+ ${units} on success`} value={rx.stagedIncrement} onChange={(stagedIncrement) => onChange({ stagedIncrement })} decimal />
+        <Num label={rx.stagedStartMode === 'tm' ? 'Start % of TM' : `Start ${units}`} value={rx.stagedStartValue} onChange={(stagedStartValue) => onChange({ stagedStartValue })} decimal />
+      </View>
+      <View style={styles.wrap}>
+        <Chip label="Start from % of TM" active={rx.stagedStartMode === 'tm'} onPress={() => onChange({ stagedStartMode: 'tm', stagedStartValue: defaultsFor(units, rx.stagedStartMode, 'tm') })} />
+        <Chip label={`Start from ${units}`} active={rx.stagedStartMode === 'weight'} onPress={() => onChange({ stagedStartMode: 'weight', stagedStartValue: defaultsFor(units, rx.stagedStartMode, 'weight') })} />
+      </View>
+      <Text style={styles.label}>After the last stage fails</Text>
+      <View style={styles.wrap}>
+        <Chip label="Restart at start weight" active={rx.stagedReset === 'restart'} onPress={() => onChange({ stagedReset: 'restart' })} />
+        <Chip label={`Restart at cycle start + ${units}`} active={rx.stagedReset === 'add'} onPress={() => onChange({ stagedReset: 'add' })} />
+      </View>
+      {rx.stagedReset === 'add' && (
+        <Num label={`Reset increase (${units})`} value={rx.stagedResetAdd} onChange={(stagedResetAdd) => onChange({ stagedResetAdd })} decimal />
+      )}
+      <View style={styles.row}>
+        <Num label="AMRAP goal (reps)" value={rx.stagedAmrapTarget} placeholder="optional" onChange={(stagedAmrapTarget) => onChange({ stagedAmrapTarget })} />
+        <Num label="Fail deload (%)" value={rx.stagedFailDeload} placeholder="optional" onChange={(stagedFailDeload) => onChange({ stagedFailDeload })} />
+      </View>
+      <T small muted>
+        {amrapOnly
+          ? 'With an AMRAP goal (e.g. 25), reaching it adds weight; failing the base reps lowers the load by the deload %.'
+          : 'Without an AMRAP goal, completing sets × reps adds weight; missing it moves to the next stage.'}
+      </T>
+    </View>
+  )
+}
+
+function defaultsFor(units: Units, current: 'tm' | 'weight', next: 'tm' | 'weight'): string {
+  if (current === next) return next === 'tm' ? '85' : units === 'lb' ? '45' : '20'
+  return next === 'tm' ? '85' : units === 'lb' ? '45' : '20'
 }
 
 function AmrapEditor({ rx, units, modes, onChange }: {

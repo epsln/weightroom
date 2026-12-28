@@ -1,9 +1,9 @@
 /** Workouts logged on the phone (backend `workouts.py`). */
 import { brzycki, liftFor, pyRound } from '../domain/config'
 import { isoCalendar } from '../domain/dates'
-import type { PreviousPerformance, WorkoutUpload } from '../types'
+import type { PreviousPerformance, StageChange, WorkoutUpload } from '../types'
 import { ensure } from './exercises'
-import { advance, applyAmrapTms, type TmChange } from './programs'
+import { advance, applyAmrapTms, applyStagedProgression, type TmChange } from './programs'
 import { exerciseToLift, plateStep } from './profile'
 import { insert, nowIso, outbox, RepoError, scalar, type Sql } from './sql'
 
@@ -11,9 +11,10 @@ export const SOURCE = 'companion'
 export const WORKOUT_ID = /^wr-[A-Za-z0-9-]{8,64}$/
 
 export interface SaveResult {
-  /** First log of a program day in its enrollment. */
+  /** First log of a program day in its enrollment (or any log in a repeating program). */
   advanced: boolean
   tm_changes: TmChange[]
+  stage_changes: StageChange[]
 }
 
 function validate(id: string, w: WorkoutUpload) {
@@ -96,13 +97,15 @@ export async function saveWorkout(db: Sql, id: string, w: WorkoutUpload): Promis
   }
   await ensure(db, names)
 
-  const result: SaveResult = { advanced: false, tm_changes: [] }
+  const result: SaveResult = { advanced: false, tm_changes: [], stage_changes: [] }
   if (!existing && w.enrollment_id != null) {
     result.advanced = await advance(db, w.enrollment_id, w.program_day_id ?? null, id)
     if (result.advanced) {
-      const logged: Record<string, { reps: number; set_type?: string | null }[]> = {}
+      const logged: Record<string, { weight_kg: number; reps: number; set_type?: string | null }[]> = {}
       for (const ex of w.exercises) (logged[ex.name.trim().toLowerCase()] ??= []).push(...ex.sets)
-      result.tm_changes = await applyAmrapTms(db, w.program_day_id!, logged, await plateStep(db))
+      const step = await plateStep(db)
+      result.tm_changes = await applyAmrapTms(db, w.program_day_id!, logged, step)
+      result.stage_changes = await applyStagedProgression(db, w.enrollment_id!, w.program_day_id!, logged, step)
     }
   }
   // The server re-applies the program effects itself; they ride along for reconciliation.

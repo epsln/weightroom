@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS programs (
     description   TEXT NULL,
     weeks_count   INT NOT NULL DEFAULT 1 CHECK (weeks_count >= 1),
     days_per_week INT NOT NULL DEFAULT 1 CHECK (days_per_week >= 1),
+    repeat        INT NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
@@ -120,13 +121,14 @@ CREATE TABLE IF NOT EXISTS program_prescriptions (
     set_type         TEXT NOT NULL DEFAULT 'working'
                      CHECK (set_type IN ('warmup', 'working', 'amrap', 'dropset')),
     progression_type TEXT NOT NULL DEFAULT 'rpe'
-                     CHECK (progression_type IN ('rpe', 'rir', 'pct_1rm', 'linear', 'double')),
+                     CHECK (progression_type IN ('rpe', 'rir', 'pct_1rm', 'linear', 'double', 'staged')),
     target_rpe       REAL NULL CHECK (target_rpe IS NULL OR target_rpe BETWEEN 1 AND 10),
     target_rir       REAL NULL CHECK (target_rir IS NULL OR target_rir >= 0),
     target_pct_1rm   REAL NULL CHECK (target_pct_1rm IS NULL OR target_pct_1rm BETWEEN 0 AND 1.5),
     increment_kg     REAL NULL,
     rest_sec         INT NULL,
-    notes            TEXT NULL
+    notes            TEXT NULL,
+    staged_rule_json TEXT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_prescriptions_day ON program_prescriptions(program_day_id);
 
@@ -138,6 +140,19 @@ CREATE TABLE IF NOT EXISTS enrollments (
     current_day  INT NOT NULL DEFAULT 1,
     active       INT NOT NULL DEFAULT 1,
     finished_at  TEXT NULL
+);
+
+-- Per-enrollment automatic stage progression state (GZCLP stages, working weight, cycle start).
+CREATE TABLE IF NOT EXISTS program_progression_state (
+    enrollment_id          INTEGER NOT NULL REFERENCES enrollments(id) ON DELETE CASCADE,
+    program_day_id         INTEGER NOT NULL REFERENCES program_days(id) ON DELETE CASCADE,
+    exercise_id            INTEGER NOT NULL REFERENCES exercises(id),
+    occurrence             INTEGER NOT NULL DEFAULT 0,
+    stage_idx              INTEGER NOT NULL DEFAULT 0,
+    weight_kg              REAL NOT NULL CHECK (weight_kg >= 0),
+    cycle_start_weight_kg  REAL NOT NULL CHECK (cycle_start_weight_kg >= 0),
+    updated_at             TEXT NOT NULL,
+    PRIMARY KEY (enrollment_id, program_day_id, exercise_id, occurrence)
 );
 
 -- API access tokens (dashboard sessions and mobile devices). Only the SHA-256 is stored.
@@ -169,6 +184,8 @@ COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("program_prescriptions", "sets_json", "TEXT NULL"),
     ("program_prescriptions", "double_trigger", "TEXT NULL"),
     ("program_prescriptions", "amrap_rule_json", "TEXT NULL"),
+    ("program_prescriptions", "staged_rule_json", "TEXT NULL"),
+    ("programs", "repeat", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 POST_MIGRATION = """
@@ -207,3 +224,44 @@ def migrate(conn: sqlite3.Connection) -> None:
         if column not in _columns(conn, table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     conn.commit()
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'program_prescriptions'"
+    ).fetchone()
+    if row and "'staged'" not in row["sql"]:
+        cols = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(program_prescriptions)"))
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.execute("""
+                CREATE TABLE program_prescriptions_new (
+                    id               INTEGER PRIMARY KEY,
+                    program_day_id   INTEGER NOT NULL REFERENCES program_days(id) ON DELETE CASCADE,
+                    order_idx        INTEGER NOT NULL,
+                    exercise_id      INTEGER NOT NULL REFERENCES exercises(id),
+                    sets_count       INTEGER NOT NULL CHECK (sets_count >= 1),
+                    rep_min          INTEGER NOT NULL CHECK (rep_min >= 0),
+                    rep_max          INTEGER NULL,
+                    set_type         TEXT NOT NULL DEFAULT 'working'
+                                     CHECK (set_type IN ('warmup', 'working', 'amrap', 'dropset')),
+                    progression_type TEXT NOT NULL DEFAULT 'rpe'
+                                     CHECK (progression_type IN ('rpe', 'rir', 'pct_1rm', 'linear', 'double', 'staged')),
+                    target_rpe       REAL NULL CHECK (target_rpe IS NULL OR target_rpe BETWEEN 1 AND 10),
+                    target_rir       REAL NULL CHECK (target_rir IS NULL OR target_rir >= 0),
+                    target_pct_1rm   REAL NULL CHECK (target_pct_1rm IS NULL OR target_pct_1rm BETWEEN 0 AND 1.5),
+                    increment_kg     REAL NULL,
+                    rest_sec         INT NULL,
+                    notes            TEXT NULL,
+                    sets_json        TEXT NULL,
+                    double_trigger   TEXT NULL,
+                    amrap_rule_json  TEXT NULL,
+                    staged_rule_json TEXT NULL
+                )
+            """)
+            conn.execute(
+                f"INSERT INTO program_prescriptions_new ({cols}) SELECT {cols} FROM program_prescriptions"
+            )
+            conn.execute("DROP TABLE program_prescriptions")
+            conn.execute("ALTER TABLE program_prescriptions_new RENAME TO program_prescriptions")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_prescriptions_day ON program_prescriptions(program_day_id)")
+            conn.commit()
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")

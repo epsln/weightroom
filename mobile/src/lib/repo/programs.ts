@@ -20,6 +20,8 @@ import type {
   ProgramInput,
   ProgramSummary,
   ResolvedSet,
+  StageChange,
+  StagedRule,
 } from '../types'
 import { estimated1rm, getExercise, idFor, trainingMax, writeTrainingMax } from './exercises'
 import { plateStep } from './profile'
@@ -32,7 +34,7 @@ export const EXPORT_FORMAT = 'weightroom.program/v1'
 
 const SET_TYPES = ['working', 'amrap', 'dropset']
 const SET_LOADS = ['rpe', 'rir', 'pct_1rm']
-const PROGRESSIONS = ['rpe', 'rir', 'pct_1rm', 'linear', 'double']
+const PROGRESSIONS = ['rpe', 'rir', 'pct_1rm', 'linear', 'double', 'staged']
 
 function bad(msg: string): never {
   throw new RepoError(msg, 422)
@@ -117,14 +119,41 @@ export interface RxIn {
   increment_kg: number | null
   double_trigger: 'all' | 'first' | 'total' | null
   amrap_rule: AmrapRule | null
+  staged_rule: StagedRule | null
   rest_sec: number | null
   notes: string | null
+}
+
+function validStagedRule(raw: unknown): StagedRule | null {
+  if (raw == null) return null
+  const r = raw as Record<string, unknown>
+  if (!Array.isArray(r.stages) || r.stages.length < 1 || r.stages.length > 10) bad('staged_rule needs 1-10 stages')
+  const stages = r.stages.map((x) => {
+    const s = x as Record<string, unknown>
+    return {
+      sets: num(s.sets, 'stage.sets', { min: 1, max: 20, int: true }) ?? bad('stage.sets is required'),
+      reps: num(s.reps, 'stage.reps', { min: 1, max: 100, int: true }) ?? bad('stage.reps is required'),
+      amrap: s.amrap === true,
+    }
+  })
+  const increment_kg = num(r.increment_kg, 'staged_rule.increment_kg', { gt: 0, max: 50 }) ?? bad('staged_rule.increment_kg is required')
+  const start_pct_1rm = num(r.start_pct_1rm, 'start_pct_1rm', { gt: 0, max: 1.5 }) ?? null
+  const start_weight_kg = num(r.start_weight_kg, 'start_weight_kg', { min: 0, max: 1000 }) ?? null
+  if (start_pct_1rm == null && start_weight_kg == null) bad('staged_rule needs start_pct_1rm or start_weight_kg')
+  const reset = oneOf<'restart' | 'add'>(r.reset, 'reset', ['restart', 'add'], 'restart')
+  const reset_add_kg = num(r.reset_add_kg, 'reset_add_kg', { gt: 0, max: 50 }) ?? null
+  const amrap_target_reps = num(r.amrap_target_reps, 'amrap_target_reps', { min: 1, max: 100, int: true }) ?? null
+  const fail_deload_pct = num(r.fail_deload_pct, 'fail_deload_pct', { gt: 0, min: 0, max: 0.99 }) ?? null
+  return { stages, increment_kg, start_pct_1rm, start_weight_kg, reset, reset_add_kg, amrap_target_reps, fail_deload_pct }
 }
 
 function validRx(raw: Record<string, unknown>): RxIn {
   const hasId = raw.exercise_id != null
   const hasName = raw.exercise != null
   if (hasId === hasName) bad('Give exactly one of exercise_id or exercise')
+  const progression_type = oneOf<NonNullable<PrescriptionInput['progression_type']>>(raw.progression_type, 'progression_type', PROGRESSIONS, 'rpe')
+  const staged_rule = raw.staged_rule != null ? validStagedRule(raw.staged_rule) : null
+  const amrap_rule = validRule(raw.amrap_rule)
   const rx: RxIn = {
     ...(hasId ? { exercise_id: String(raw.exercise_id) } : { exercise: str(raw.exercise, 'exercise', 120, 1)! }),
     sets: null,
@@ -132,16 +161,34 @@ function validRx(raw: Record<string, unknown>): RxIn {
     rep_min: num(raw.rep_min, 'rep_min', { min: 1, max: 100, int: true }) as number,
     rep_max: num(raw.rep_max, 'rep_max', { min: 1, max: 100, int: true }) ?? null,
     set_type: oneOf(raw.set_type, 'set_type', SET_TYPES, 'working'),
-    progression_type: oneOf(raw.progression_type, 'progression_type', PROGRESSIONS, 'rpe'),
+    progression_type,
     target_rpe: num(raw.target_rpe, 'target_rpe', { min: 1, max: 10 }) ?? null,
     target_rir: num(raw.target_rir, 'target_rir', { min: 0, max: 10 }) ?? null,
     target_pct_1rm: num(raw.target_pct_1rm, 'target_pct_1rm', { gt: 0, max: 1.5 }) ?? null,
     increment_kg: num(raw.increment_kg, 'increment_kg', { gt: 0, max: 50 }) ?? null,
     double_trigger: raw.double_trigger == null ? null : oneOf(raw.double_trigger, 'double_trigger', ['all', 'first', 'total'], 'all'),
-    amrap_rule: validRule(raw.amrap_rule),
+    amrap_rule,
+    staged_rule,
     rest_sec: num(raw.rest_sec, 'rest_sec', { min: 0, max: 1800, int: true }) ?? null,
     notes: str(raw.notes, 'notes', 500) ?? null,
   }
+  if (progression_type === 'staged') {
+    if (!staged_rule) bad("progression 'staged' needs staged_rule")
+    if (raw.sets != null) bad('staged progression needs straight stages, not set-by-set rows')
+    if (amrap_rule) bad('staged progression does not use amrap_rule')
+    const first = staged_rule!.stages[0]
+    return {
+      ...rx,
+      staged_rule,
+      sets: null,
+      sets_count: first.sets,
+      rep_min: first.reps,
+      rep_max: null,
+      set_type: first.amrap ? 'amrap' : 'working',
+      increment_kg: staged_rule!.increment_kg,
+    }
+  }
+  if (staged_rule) bad("staged_rule needs progression 'staged'")
   const rule = rx.amrap_rule
   if (raw.sets != null) {
     if (!Array.isArray(raw.sets) || raw.sets.length < 1 || raw.sets.length > 20) bad('A prescription needs 1-20 sets')
@@ -179,6 +226,7 @@ function validRx(raw: Record<string, unknown>): RxIn {
 export interface ProgramIn {
   name: string
   description: string | null
+  repeat: boolean
   weeks: { days: { title: string | null; prescriptions: RxIn[] }[] }[]
 }
 
@@ -193,6 +241,7 @@ export function validateProgram(raw: unknown): ProgramIn {
   return {
     name,
     description: str(r.description, 'description', 2000) ?? null,
+    repeat: r.repeat === true,
     weeks: weeks.map((w) => {
       const days = w?.days as Record<string, unknown>[]
       if (!Array.isArray(days) || days.length < 1 || days.length > 14) bad('A week needs 1-14 days')
@@ -229,20 +278,20 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
           p.exercise_id = (await idFor(db, p.exercise!, true))!
         }
       }
-  const meta = [body.name.trim(), body.description, body.weeks.length, Math.max(...body.weeks.map((w) => w.days.length))]
+  const meta = [body.name.trim(), body.description, body.weeks.length, Math.max(...body.weeks.map((w) => w.days.length)), body.repeat ? 1 : 0]
   const keepDays = new Map<string, Id>()
   let selectedDay: Id | null = null
   if (programId == null && dayIds?.some((w) => w.some((id) => id != null))) bad('New programs cannot reuse existing day identities')
   if (programId == null) {
     programId = newId()
     await db.runAsync(
-      `INSERT INTO programs (id, name, description, weeks_count, days_per_week, updated_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO programs (id, name, description, weeks_count, days_per_week, repeat, updated_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [programId, ...(meta as (string | number | null)[]), now, now],
     )
   } else {
     const r = await db.runAsync(
-      `UPDATE programs SET name = ?, description = ?, weeks_count = ?, days_per_week = ?, updated_at = ?,
+      `UPDATE programs SET name = ?, description = ?, weeks_count = ?, days_per_week = ?, repeat = ?, updated_at = ?,
        revision = revision + 1 WHERE id = ?`,
       [...(meta as (string | number | null)[]), now, programId],
     )
@@ -290,8 +339,8 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
         await db.runAsync(
           `INSERT INTO program_prescriptions (id, program_day_id, order_idx, exercise_id, sets_count,
            rep_min, rep_max, set_type, progression_type, target_rpe, target_rir, target_pct_1rm,
-           increment_kg, rest_sec, notes, sets_json, double_trigger, amrap_rule_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           increment_kg, rest_sec, notes, sets_json, double_trigger, amrap_rule_json, staged_rule_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             newId(),
             dayId,
@@ -311,6 +360,7 @@ export async function saveProgram(db: Sql, input: ProgramInput | ProgramIn | unk
             p.sets ? JSON.stringify(p.sets.map(dropNulls)) : null,
             p.progression_type === 'double' && !p.sets ? (p.double_trigger ?? 'all') : null,
             p.amrap_rule ? JSON.stringify(p.amrap_rule) : null,
+            p.staged_rule ? JSON.stringify(p.staged_rule) : null,
           ],
         )
       }
@@ -338,7 +388,7 @@ export async function activeEnrollment(db: Sql): Promise<Enrollment | null> {
 export async function listPrograms(db: Sql): Promise<ProgramSummary[]> {
   const active = await activeEnrollment(db)
   const rows = await db.getAllAsync<Omit<ProgramSummary, 'enrollment'>>(
-    'SELECT id, name, description, weeks_count, days_per_week, updated_at FROM programs ORDER BY updated_at DESC',
+    'SELECT id, name, description, weeks_count, days_per_week, repeat, updated_at FROM programs ORDER BY updated_at DESC',
     [],
   )
   return rows.map((r) => ({ ...r, enrollment: active && active.program_id === r.id ? active : null }))
@@ -364,7 +414,7 @@ type Day = Program['weeks'][number]['days'][number]
 async function days(db: Sql, programId: Id, dayId?: Id): Promise<Day[]> {
   const rows = await db.getAllAsync<Record<string, unknown>>(
     `SELECT d.id AS day_id, d.week_num, d.day_num, d.title, p.id AS prescription_id, p.order_idx,
-            p.exercise_id, e.name AS exercise, e.lift, p.sets_json, p.amrap_rule_json, ${RX_COLS.map((c) => 'p.' + c).join(', ')}
+            p.exercise_id, e.name AS exercise, e.lift, p.sets_json, p.amrap_rule_json, p.staged_rule_json, ${RX_COLS.map((c) => 'p.' + c).join(', ')}
      FROM program_days d
      LEFT JOIN program_prescriptions p ON p.program_day_id = d.id
      LEFT JOIN exercises e ON e.id = p.exercise_id
@@ -387,6 +437,7 @@ async function days(db: Sql, programId: Id, dayId?: Id): Promise<Day[]> {
         ...Object.fromEntries(RX_COLS.map((c) => [c, r[c]])),
         sets: r.sets_json ? JSON.parse(r.sets_json as string) : null,
         amrap_rule: r.amrap_rule_json ? JSON.parse(r.amrap_rule_json as string) : null,
+        staged_rule: r.staged_rule_json ? JSON.parse(r.staged_rule_json as string) : null,
       } as unknown as Prescription)
     }
   }
@@ -395,7 +446,7 @@ async function days(db: Sql, programId: Id, dayId?: Id): Promise<Day[]> {
 
 export async function getProgram(db: Sql, id: Id): Promise<Program | null> {
   const row = await db.getFirstAsync<Omit<ProgramSummary, 'enrollment'>>(
-    'SELECT id, name, description, weeks_count, days_per_week, updated_at FROM programs WHERE id = ?',
+    'SELECT id, name, description, weeks_count, days_per_week, repeat, updated_at FROM programs WHERE id = ?',
     [id],
   )
   if (!row) return null
@@ -423,6 +474,7 @@ export async function exportProgram(db: Sql, id: Id): Promise<(ProgramInput & { 
     format: EXPORT_FORMAT,
     name: p.name,
     description: p.description,
+    ...(p.repeat ? { repeat: true } : {}),
     weeks: p.weeks.map((w) => ({
       days: w.days.map((d) => ({ title: d.title, prescriptions: d.prescriptions.map(exportRx) })),
     })),
@@ -430,7 +482,10 @@ export async function exportProgram(db: Sql, id: Id): Promise<(ProgramInput & { 
 }
 
 function exportRx(rx: Prescription): PrescriptionInput {
-  const extra = rx.amrap_rule ? { amrap_rule: rx.amrap_rule } : {}
+  const extra = {
+    ...(rx.amrap_rule ? { amrap_rule: rx.amrap_rule } : {}),
+    ...(rx.staged_rule ? { staged_rule: rx.staged_rule } : {}),
+  }
   const keep = (cols: readonly string[]) =>
     Object.fromEntries(cols.filter((c) => (rx as unknown as Record<string, unknown>)[c] != null).map((c) => [c, (rx as unknown as Record<string, unknown>)[c]]))
   if (rx.sets) return { exercise: rx.exercise, sets: rx.sets, ...keep(['rest_sec', 'notes']), ...extra }
@@ -461,13 +516,17 @@ export function setSpecs(rx: Prescription | RxIn): Spec[] {
 
 // --- enrollment ------------------------------------------------------------------------
 
-/** Exercises with a %-of-TM set but no training max. */
+function needsTrainingMax(rx: Prescription): boolean {
+  if (rx.progression_type === 'staged') return rx.staged_rule?.start_pct_1rm != null
+  return setSpecs(rx).some((x) => x.progression_type === 'pct_1rm')
+}
+
+/** Exercises with a %-of-TM set or staged %-of-TM start but no training max. */
 export async function missingTrainingMaxes(db: Sql, programId: Id): Promise<string[]> {
   const missing = new Set<string>()
   for (const day of await days(db, programId)) {
     for (const rx of day.prescriptions) {
-      const needs = setSpecs(rx).some((x) => x.progression_type === 'pct_1rm')
-      if (needs && (await trainingMax(db, rx.exercise_id)) == null) missing.add(rx.exercise)
+      if (needsTrainingMax(rx) && (await trainingMax(db, rx.exercise_id)) == null) missing.add(rx.exercise)
     }
   }
   return [...missing].sort()
@@ -561,20 +620,30 @@ export async function advance(db: Sql, enrollmentId: Id, programDayId: Id | null
   if (!e || programDayId == null) return false
   const order = await dayOrder(db, e.program_id)
   if (!order.some((d) => d[2] === programDayId)) return false
+  const repeat = !!(await scalar<number>(db, 'SELECT repeat FROM programs WHERE id = ?', [e.program_id]))
   const doneBefore = await completedDayIds(db, enrollmentId, sessionId)
-  if (doneBefore.has(programDayId)) return false
+  if (!repeat && doneBefore.has(programDayId)) return false
   const cur = await current(db, e)
   if (cur && cur[2] === programDayId) {
-    const done = new Set([...doneBefore, programDayId])
-    const nxt = order.find((d) => (d[0] > cur[0] || (d[0] === cur[0] && d[1] > cur[1])) && !done.has(d[2]))
     const now = nowIso()
-    if (!nxt) {
-      await db.runAsync('UPDATE enrollments SET active = 0, finished_at = ?, updated_at = ?, revision = revision + 1 WHERE id = ?', [now, now, enrollmentId])
-    } else {
+    if (repeat) {
+      const pos = order.findIndex((d) => d[2] === cur[2])
+      const nxt = order[(pos + 1) % order.length] ?? order[0]
       await db.runAsync(
         'UPDATE enrollments SET current_week = ?, current_day = ?, updated_at = ?, revision = revision + 1 WHERE id = ?',
         [nxt[0], nxt[1], now, enrollmentId],
       )
+    } else {
+      const done = new Set([...doneBefore, programDayId])
+      const nxt = order.find((d) => (d[0] > cur[0] || (d[0] === cur[0] && d[1] > cur[1])) && !done.has(d[2]))
+      if (!nxt) {
+        await db.runAsync('UPDATE enrollments SET active = 0, finished_at = ?, updated_at = ?, revision = revision + 1 WHERE id = ?', [now, now, enrollmentId])
+      } else {
+        await db.runAsync(
+          'UPDATE enrollments SET current_week = ?, current_day = ?, updated_at = ?, revision = revision + 1 WHERE id = ?',
+          [nxt[0], nxt[1], now, enrollmentId],
+        )
+      }
     }
   }
   return true
@@ -631,6 +700,71 @@ export async function applyAmrapTms(
   return changes
 }
 
+// --- staged progression state ----------------------------------------------------------
+
+interface StagedStateRow {
+  stage_idx: number
+  weight_kg: number
+  cycle_start_weight_kg: number
+}
+
+async function stagedState(db: Sql, enrollmentId: Id, programDayId: Id, exerciseId: Id, occurrence: number): Promise<StagedStateRow | null> {
+  return db.getFirstAsync<StagedStateRow>(
+    `SELECT stage_idx, weight_kg, cycle_start_weight_kg FROM program_progression_state
+     WHERE enrollment_id = ? AND program_day_id = ? AND exercise_id = ? AND occurrence = ?`,
+    [enrollmentId, programDayId, exerciseId, occurrence],
+  )
+}
+
+/** Advance every staged prescription of the logged day. */
+export async function applyStagedProgression(
+  db: Sql,
+  enrollmentId: Id,
+  programDayId: Id | null,
+  logged: Record<string, { weight_kg: number; reps: number; set_type?: string | null }[]>,
+  stepKg: number,
+): Promise<StageChange[]> {
+  if (programDayId == null) return []
+  const programId = await scalar<string>(db, 'SELECT program_id FROM program_days WHERE id = ?', [programDayId])
+  if (programId == null) return []
+  const changes: StageChange[] = []
+  const occurrences = new Map<Id, number>()
+  for (const rx of (await days(db, programId, programDayId))[0].prescriptions) {
+    const occ = occurrences.get(rx.exercise_id) ?? 0
+    occurrences.set(rx.exercise_id, occ + 1)
+    if (rx.progression_type !== 'staged' || !rx.staged_rule) continue
+    const sets = logged[rx.exercise.toLowerCase()] ?? []
+    if (!sets.length) continue
+    const rule = rx.staged_rule
+    const tm = await trainingMax(db, rx.exercise_id)
+    const state = await stagedState(db, enrollmentId, programDayId, rx.exercise_id, occ)
+    const oldIdx = state?.stage_idx ?? 0
+    const working = sets.filter((x) => x.set_type !== 'dropset')
+    const oldWeight = state?.weight_kg ?? P.stagedInitial(rule, tm, stepKg) ?? Math.max(...working.map((x) => x.weight_kg), 0)
+    const loggedSets: [number, number, string | null | undefined][] = sets.map((x) => [x.weight_kg, x.reps, x.set_type])
+    const [idx, weight, cycleStart, outcome, message] = P.stagedAdvance(
+      rule, oldIdx, state?.weight_kg ?? null, state?.cycle_start_weight_kg ?? null, loggedSets, tm, stepKg,
+    )
+    if (outcome === 'none') continue
+    await db.runAsync(
+      `INSERT INTO program_progression_state (enrollment_id, program_day_id, exercise_id, occurrence,
+         stage_idx, weight_kg, cycle_start_weight_kg, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(enrollment_id, program_day_id, exercise_id, occurrence) DO UPDATE SET
+         stage_idx = excluded.stage_idx, weight_kg = excluded.weight_kg,
+         cycle_start_weight_kg = excluded.cycle_start_weight_kg, updated_at = excluded.updated_at`,
+      [enrollmentId, programDayId, rx.exercise_id, occ, idx, weight, cycleStart, nowIso()],
+    )
+    if (outcome !== 'repeat') {
+      changes.push({
+        exercise: rx.exercise, from_stage: oldIdx, to_stage: idx, from_kg: oldWeight, to_kg: weight,
+        outcome: outcome as StageChange['outcome'], message,
+      })
+    }
+  }
+  return changes
+}
+
 // --- next workout ----------------------------------------------------------------------
 
 async function lastWorkingSets(db: Sql, exercise: string): Promise<[P.LastSets, string | null, number | null]> {
@@ -648,10 +782,51 @@ function loadLabel(spec: Spec): string {
 }
 
 /** Targets for one prescription, per set and summarized. */
-export async function resolve(db: Sql, rx: Prescription, stepKg: number): Promise<NextExercise> {
+export async function resolve(
+  db: Sql,
+  rx: Prescription,
+  stepKg: number,
+  ctx?: { enrollmentId: Id; programDayId: Id; occurrence: number },
+): Promise<NextExercise> {
   const [last, lastDate, lastAmrap] = await lastWorkingSets(db, rx.exercise)
   const lastWeight = last.length ? Math.max(...last.map(([w]) => w)) : null
   const tm = await trainingMax(db, rx.exercise_id)
+  if (rx.progression_type === 'staged' && rx.staged_rule) {
+    const rule = rx.staged_rule
+    const state = ctx ? await stagedState(db, ctx.enrollmentId, ctx.programDayId, rx.exercise_id, ctx.occurrence) : null
+    const idx = Math.max(0, Math.min(state?.stage_idx ?? 0, rule.stages.length - 1))
+    const stage = rule.stages[idx]
+    const weight = state ? state.weight_kg : P.stagedInitial(rule, tm, stepKg)
+    const sets: ResolvedSet[] = Array.from({ length: stage.sets }, (_, i) => {
+      const amrap = !!stage.amrap && i === stage.sets - 1
+      return {
+        set_type: amrap ? 'amrap' : 'working',
+        progression_type: 'staged',
+        target_rpe: null,
+        target_rir: null,
+        target_pct_1rm: null,
+        target_reps: P.repLabel(stage.reps, null, amrap),
+        target_weight_kg: weight,
+      }
+    })
+    const scheme = P.stagedScheme(stage)
+    const reason = weight == null
+      ? `${scheme}: ${rule.start_pct_1rm != null ? 'set a training max' : 'no starting weight'}`
+      : `Stage ${idx + 1}/${rule.stages.length}: ${scheme} @ ${P.g(weight)} kg · +${P.g(rule.increment_kg)} kg on success`
+    return {
+      ...rx,
+      sets,
+      target_reps: sets[0].target_reps,
+      target_weight_kg: weight,
+      last_weight_kg: lastWeight,
+      last_date: lastDate,
+      e1rm_kg: null,
+      training_max_kg: tm,
+      reason,
+      stage_index: idx,
+      stage_count: rule.stages.length,
+    }
+  }
   const specs = setSpecs(rx)
   let e1rm: number | null = null
   if (specs.some((x) => x.progression_type === 'rpe' || x.progression_type === 'rir')) {
@@ -728,7 +903,12 @@ export async function nextWorkout(db: Sql, forDay?: Id | null): Promise<NextWork
   const day = ds[0]
   const step = await plateStep(db)
   const exercises: NextExercise[] = []
-  for (const rx of day.prescriptions) exercises.push(await resolve(db, rx, step))
+  const occurrences = new Map<Id, number>()
+  for (const rx of day.prescriptions) {
+    const occ = occurrences.get(rx.exercise_id) ?? 0
+    occurrences.set(rx.exercise_id, occ + 1)
+    exercises.push(await resolve(db, rx, step, { enrollmentId: e.id, programDayId: day.id, occurrence: occ }))
+  }
   return {
     enrollment_id: e.id,
     program_id: program.id,
@@ -739,7 +919,7 @@ export async function nextWorkout(db: Sql, forDay?: Id | null): Promise<NextWork
     day_num: day.day_num,
     current_week: e.current_week,
     current_day: e.current_day,
-    completed: (e.completed_day_ids ?? []).includes(day.id),
+    completed: !(await scalar<number>(db, 'SELECT repeat FROM programs WHERE id = ?', [e.program_id])) && (e.completed_day_ids ?? []).includes(day.id),
     title: day.title || `Week ${day.week_num} · Day ${day.day_num}`,
     plate_step_kg: step,
     exercises,

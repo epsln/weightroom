@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto'
-import type { AmrapRule, DoubleTrigger, Prescription, PrescriptionInput, PrescriptionSet, Program, ProgramInput, ProgressionType, ResolvedSet, SetLoad, SetType, Units } from './api'
+import type { AmrapRule, DoubleTrigger, Prescription, PrescriptionInput, PrescriptionSet, Program, ProgramInput, ProgressionType, ResolvedSet, SetLoad, SetType, StagedRule, Units } from './api'
 import { fmtWeight, parseNum, toKg } from './format'
 
 export const PROGRESSIONS: { type: ProgressionType; label: string }[] = [
@@ -8,6 +8,7 @@ export const PROGRESSIONS: { type: ProgressionType; label: string }[] = [
   { type: 'pct_1rm', label: '% TM' },
   { type: 'linear', label: 'Linear' },
   { type: 'double', label: 'Double' },
+  { type: 'staged', label: 'Stages' },
 ]
 
 export const SET_LOADS: { type: SetLoad; label: string }[] = [
@@ -64,6 +65,20 @@ function describeBase(rx: Prescription, units: Units): string {
       const trig = DOUBLE_TRIGGERS.find((t) => t.type === (rx.double_trigger ?? 'all'))?.label.toLowerCase()
       return `${base} · double +${fmtWeight(rx.increment_kg ?? 0, units)} ${units} (${trig})`
     }
+    case 'staged': {
+      const rule = rx.staged_rule
+      if (!rule) return `${base} · stages`
+      const stages = rule.stages.map((st) => `${st.sets}×${st.reps}${st.amrap ? '+' : ''}`).join(' → ')
+      const start = rule.start_weight_kg != null
+        ? `@ ${fmtWeight(rule.start_weight_kg, units)} ${units}`
+        : `@ ${pctText(rule.start_pct_1rm)}% TM`
+      const reset = rule.reset === 'add'
+        ? `reset +${fmtWeight(rule.reset_add_kg ?? rule.increment_kg, units)} ${units}`
+        : 'reset to start'
+      const extra = rule.amrap_target_reps != null ? ` · AMRAP ${rule.amrap_target_reps} reps adds weight` : ''
+      const deload = rule.fail_deload_pct != null ? ` · fail -${round1(rule.fail_deload_pct * 100)}%` : ''
+      return `${stages} · +${fmtWeight(rule.increment_kg, units)} ${units} · ${start} · ${reset}${extra}${deload}`
+    }
   }
 }
 
@@ -109,8 +124,24 @@ export interface RxDraft {
   /** Progression from the reps on the first AMRAP set. */
   amrapMode: 'off' | 'tm' | 'load'
   tiers: TierDraft[]
+  // staged progression (e.g. GZCLP)
+  stagedStages: StageDraft[]
+  stagedIncrement: string
+  stagedStartMode: 'tm' | 'weight'
+  stagedStartValue: string
+  stagedReset: 'restart' | 'add'
+  stagedResetAdd: string
+  stagedAmrapTarget: string
+  stagedFailDeload: string
   restSec: string
   notes: string
+}
+
+export interface StageDraft {
+  key: string
+  sets: string
+  reps: string
+  amrap: boolean
 }
 
 export interface TierDraft {
@@ -133,6 +164,7 @@ export function hasAmrap(r: RxDraft): boolean {
 
 /** Which AMRAP modes are valid for the exercise's current setup. */
 export function amrapModes(r: RxDraft): ('tm' | 'load')[] {
+  if (r.progression === 'staged') return []
   if (!hasAmrap(r)) return []
   if (r.mode === 'custom') return r.rows.some((x) => x.load === 'pct_1rm') ? ['tm'] : []
   if (r.progression === 'pct_1rm') return ['tm']
@@ -150,22 +182,30 @@ export interface DayDraft {
 export interface ProgramDraft {
   name: string
   description: string
+  repeat: boolean
   weeks: { key: string; days: DayDraft[] }[]
 }
 
 export const key = () => randomUUID()
 
+export function defaultStagedStages(): StageDraft[] {
+  return [{ key: key(), sets: '5', reps: '3', amrap: true }]
+}
+
 export function newRx(exercise = '', units: Units = 'kg'): RxDraft {
+  const step = units === 'lb' ? 5 : 2.5
   return {
     key: key(), exercise, mode: 'straight', sets: '3', repMin: '5', repMax: '', setType: 'working',
-    progression: 'rpe', value: '8', doubleTrigger: 'all', rows: [], amrapMode: 'off', tiers: defaultTiers(units), restSec: '180',
+    progression: 'rpe', value: '8', doubleTrigger: 'all', rows: [], amrapMode: 'off', tiers: defaultTiers(units),
+    stagedStages: defaultStagedStages(), stagedIncrement: String(step), stagedStartMode: 'tm', stagedStartValue: '85',
+    stagedReset: 'restart', stagedResetAdd: String(step), stagedAmrapTarget: '', stagedFailDeload: '', restSec: '180',
     notes: '',
   }
 }
 
 export const newDay = (): DayDraft => ({ key: key(), title: '', rx: [] })
 
-export const newProgramDraft = (): ProgramDraft => ({ name: '', description: '', weeks: [{ key: key(), days: [newDay()] }] })
+export const newProgramDraft = (): ProgramDraft => ({ name: '', description: '', repeat: false, weeks: [{ key: key(), days: [newDay()] }] })
 
 /** Deep copy with fresh keys (for "copy week" / "duplicate day"). */
 export function cloneDays(days: DayDraft[]): DayDraft[] {
@@ -173,16 +213,16 @@ export function cloneDays(days: DayDraft[]): DayDraft[] {
     ...d,
     key: key(),
     id: undefined,
-    rx: d.rx.map((r) => ({ ...r, key: key(), rows: r.rows.map((x) => ({ ...x, key: key() })), tiers: r.tiers.map((t) => ({ ...t, key: key() })) })),
+    rx: d.rx.map((r) => ({ ...r, key: key(), rows: r.rows.map((x) => ({ ...x, key: key() })), tiers: r.tiers.map((t) => ({ ...t, key: key() })), stagedStages: r.stagedStages.map((x) => ({ ...x, key: key() })) })),
   }))
 }
 
 export function valueLabel(p: ProgressionType, units: Units): string {
-  return { rpe: 'RPE', rir: 'RIR', pct_1rm: '% of TM', linear: `+${units}`, double: `+${units}` }[p]
+  return { rpe: 'RPE', rir: 'RIR', pct_1rm: '% of TM', linear: `+${units}`, double: `+${units}`, staged: 'staged' }[p]
 }
 
 export function defaultValue(p: ProgressionType, units: Units): string {
-  return { rpe: '8', rir: '2', pct_1rm: '75', linear: units === 'lb' ? '5' : '2.5', double: units === 'lb' ? '5' : '2.5' }[p]
+  return { rpe: '8', rir: '2', pct_1rm: '75', linear: units === 'lb' ? '5' : '2.5', double: units === 'lb' ? '5' : '2.5', staged: '' }[p]
 }
 
 export const defaultLoadValue = (l: SetLoad) => ({ pct_1rm: '75', rpe: '8', rir: '2' })[l]
@@ -278,6 +318,7 @@ export function fromProgram(p: Program, units: Units): ProgramDraft {
   return {
     name: p.name,
     description: p.description ?? '',
+    repeat: !!p.repeat,
     weeks: p.weeks.map((w) => ({
       key: key(),
       days: w.days.map((d) => ({
@@ -294,6 +335,28 @@ export function fromProgram(p: Program, units: Units): ProgramDraft {
             tiers: r.amrap_rule
               ? r.amrap_rule.tiers.map((t) => ({ key: key(), minReps: String(t.min_reps), inc: fmtSigned(t.increment_kg, units) }))
               : defaultTiers(units),
+          }
+          if (r.progression_type === 'staged' && r.staged_rule) {
+            const rule = r.staged_rule
+            return {
+              ...base,
+              sets: String(r.sets_count),
+              repMin: String(r.rep_min),
+              repMax: '',
+              setType: r.set_type,
+              progression: 'staged',
+              value: fmtWeight(rule.increment_kg, units),
+              stagedStages: rule.stages.map((st) => ({
+                key: key(), sets: String(st.sets), reps: String(st.reps), amrap: !!st.amrap,
+              })),
+              stagedIncrement: fmtWeight(rule.increment_kg, units),
+              stagedStartMode: rule.start_weight_kg != null ? 'weight' : 'tm',
+              stagedStartValue: rule.start_weight_kg != null ? fmtWeight(rule.start_weight_kg, units) : pctText(rule.start_pct_1rm),
+              stagedReset: rule.reset ?? 'restart',
+              stagedResetAdd: fmtWeight(rule.reset_add_kg ?? rule.increment_kg, units),
+              stagedAmrapTarget: rule.amrap_target_reps != null ? String(rule.amrap_target_reps) : '',
+              stagedFailDeload: rule.fail_deload_pct != null ? pctText(rule.fail_deload_pct) : '',
+            }
           }
           if (r.sets?.length) {
             return {
@@ -387,7 +450,7 @@ export function toInput(d: ProgramDraft, units: Units): ProgramInput | string {
         if (!name) return `${where}: an exercise has no name.`
         const rest = r.restSec.trim() ? parseNum(r.restSec) : null
         let amrap_rule: AmrapRule | null = null
-        if (r.amrapMode !== 'off') {
+        if (r.progression !== 'staged' && r.amrapMode !== 'off') {
           if (!amrapModes(r).includes(r.amrapMode)) {
             return `${where}, ${name}: AMRAP progression needs an AMRAP set${r.amrapMode === 'tm' ? ' and % of TM loads' : ' and linear progression'}.`
           }
@@ -396,6 +459,68 @@ export function toInput(d: ProgramDraft, units: Units): ProgramInput | string {
           amrap_rule = { mode: r.amrapMode, tiers }
         }
         const common = { exercise: name, rest_sec: rest != null ? Math.round(rest) : null, notes: r.notes || null, amrap_rule }
+        if (r.progression === 'staged') {
+          if (!r.stagedStages.length) return `${where}, ${name}: add at least one stage.`
+          const stages: StagedRule['stages'] = []
+          for (const [i, st] of r.stagedStages.entries()) {
+            const sets = parseNum(st.sets)
+            const reps = parseNum(st.reps)
+            if (!isInt(sets) || sets < 1 || sets > 20) return `${where}, ${name}: stage ${i + 1} sets must be 1–20.`
+            if (!isInt(reps) || reps < 1 || reps > 100) return `${where}, ${name}: stage ${i + 1} reps must be 1–100.`
+            stages.push({ sets, reps, amrap: st.amrap })
+          }
+          const inc = parseNum(r.stagedIncrement)
+          if (inc == null || inc <= 0) return `${where}, ${name}: enter an increment > 0.`
+          const startValue = parseNum(r.stagedStartValue)
+          let start_pct_1rm: number | null = null
+          let start_weight_kg: number | null = null
+          if (r.stagedStartMode === 'tm') {
+            if (startValue == null || startValue <= 0 || startValue > 150) return `${where}, ${name}: starting % of TM must be 1–150.`
+            start_pct_1rm = startValue / 100
+          } else {
+            if (startValue == null || startValue < 0) return `${where}, ${name}: enter a starting weight.`
+            start_weight_kg = Math.round(toKg(startValue, units) * 100) / 100
+          }
+          let reset_add_kg: number | null = null
+          if (r.stagedReset === 'add') {
+            const add = parseNum(r.stagedResetAdd)
+            if (add == null || add <= 0) return `${where}, ${name}: enter the reset weight increase.`
+            reset_add_kg = Math.round(toKg(add, units) * 100) / 100
+          }
+          let amrap_target_reps: number | null = null
+          if (r.stagedAmrapTarget.trim()) {
+            const n = parseNum(r.stagedAmrapTarget)
+            if (!isInt(n) || n < 1 || n > 100) return `${where}, ${name}: AMRAP target reps must be 1–100.`
+            amrap_target_reps = n
+          }
+          let fail_deload_pct: number | null = null
+          if (r.stagedFailDeload.trim()) {
+            const n = parseNum(r.stagedFailDeload)
+            if (n == null || n <= 0 || n >= 100) return `${where}, ${name}: failure deload % must be 1–99.`
+            fail_deload_pct = n / 100
+          }
+          const first = stages[0]
+          prescriptions.push({
+            ...common,
+            sets_count: first.sets,
+            rep_min: first.reps,
+            rep_max: null,
+            set_type: first.amrap ? 'amrap' : 'working',
+            progression_type: 'staged',
+            increment_kg: Math.round(toKg(inc, units) * 100) / 100,
+            staged_rule: {
+              stages,
+              increment_kg: Math.round(toKg(inc, units) * 100) / 100,
+              start_pct_1rm,
+              start_weight_kg,
+              reset: r.stagedReset,
+              reset_add_kg,
+              amrap_target_reps,
+              fail_deload_pct,
+            },
+          })
+          continue
+        }
         if (r.mode === 'custom') {
           if (!r.rows.length) return `${where}, ${name}: add at least one set.`
           const sets: PrescriptionSet[] = []
@@ -441,5 +566,5 @@ export function toInput(d: ProgramDraft, units: Units): ProgramInput | string {
     }
     weeks.push({ days })
   }
-  return { name: d.name.trim(), description: d.description.trim() || null, weeks }
+  return { name: d.name.trim(), description: d.description.trim() || null, repeat: !!d.repeat, weeks }
 }

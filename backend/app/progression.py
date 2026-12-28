@@ -116,3 +116,93 @@ def amrap_load(load: float | None, amrap_reps: int | None, tiers, step_kg: float
     if inc == 0:
         return load, f"Repeat: {amrap_reps} reps on the AMRAP set"
     return round_step(load + inc, step_kg), f"{inc:+g} kg: {amrap_reps} reps on the AMRAP set"
+
+
+def staged_scheme(stage: dict) -> str:
+    reps = f"{stage['reps']}+" if stage.get("amrap") else str(stage["reps"])
+    return f"{stage['sets']}×{reps}"
+
+
+def staged_initial(rule: dict, tm_kg: float | None, step_kg: float) -> float | None:
+    """Starting working weight: explicit kg wins over a percentage of the training max."""
+    if rule.get("start_weight_kg") is not None:
+        return round_step(rule["start_weight_kg"], step_kg)
+    pct = rule.get("start_pct_1rm")
+    if pct is not None and tm_kg:
+        return round_step(tm_kg * pct, step_kg)
+    return None
+
+
+def staged_advance(
+    rule: dict,
+    stage_idx: int,
+    weight_kg: float | None,
+    cycle_start_kg: float | None,
+    logged: list[tuple[float, int, str | None]],
+    *,
+    tm_kg: float | None,
+    step_kg: float,
+) -> tuple[int, float, float, str, str]:
+    """Advance a staged progression from the logged working sets.
+
+    Returns (stage_idx, weight_kg, cycle_start_kg, outcome, message). Outcomes:
+    progress, stage, reset, deload, repeat, none.
+    """
+    stages = rule["stages"]
+    idx = max(0, min(stage_idx, len(stages) - 1))
+    work = [(w, r, t) for w, r, t in logged if t != "dropset"]
+    initial = staged_initial(rule, tm_kg, step_kg)
+    if not work:
+        w = weight_kg if weight_kg is not None else initial
+        if w is None:
+            return idx, 0.0, 0.0, "none", "No sets logged"
+        c = cycle_start_kg if cycle_start_kg is not None else w
+        return idx, w, c, "none", "No sets logged"
+    load = max(w for w, _, _ in work)
+    current = weight_kg if weight_kg is not None else (initial if initial is not None else load)
+    cycle_start = cycle_start_kg if cycle_start_kg is not None else current
+    stage = stages[idx]
+    needed = stage["sets"]
+    top = [(r, t) for w, r, t in work if w == load]
+    base_hit = len(top) >= needed and sum(r for r, _ in top[:needed]) >= needed * stage["reps"]
+    amrap_reps = next((r for r, t in top if t == "amrap"), None)
+    target = rule.get("amrap_target_reps")
+    deload = rule.get("fail_deload_pct")
+    scheme = staged_scheme(stage)
+    inc = rule["increment_kg"]
+
+    def keep(outcome: str, msg: str) -> tuple[int, float, float, str, str]:
+        return idx, current, cycle_start, outcome, msg
+
+    if target is not None:
+        if base_hit and amrap_reps is not None and amrap_reps >= target:
+            return idx, round_step(load + inc, step_kg), cycle_start, "progress", (
+                f"+{inc:g} kg: {amrap_reps} reps on the AMRAP set reached {target}")
+        if not base_hit and deload:
+            new_w = round_step(load * (1 - deload), step_kg)
+            return idx, new_w, cycle_start, "deload", (
+                f"Failed {scheme}: lower {deload * 100:g}% for next session")
+        goal = f"{target} reps on the AMRAP set" if base_hit else f"{needed * stage['reps']} total reps"
+        return keep("repeat", f"Same weight: aim for {goal}")
+
+    if base_hit:
+        return idx, round_step(load + inc, step_kg), cycle_start, "progress", (
+            f"+{inc:g} kg: completed {scheme}")
+    if deload:
+        new_w = round_step(load * (1 - deload), step_kg)
+        return idx, new_w, cycle_start, "deload", (
+            f"Failed {scheme}: lower {deload * 100:g}% for next session")
+    if idx + 1 < len(stages):
+        nxt = stages[idx + 1]
+        return idx + 1, load, cycle_start, "stage", (
+            f"Failed {scheme}: switch to {staged_scheme(nxt)} at {load:g} kg")
+    if rule.get("reset", "restart") == "add":
+        add = rule.get("reset_add_kg")
+        if add is None:
+            add = inc
+        new_w = round_step(cycle_start + add, step_kg)
+        return 0, new_w, new_w, "reset", (
+            f"Failed {scheme}: restart at {staged_scheme(stages[0])} with {new_w:g} kg")
+    new_w = initial if initial is not None else cycle_start
+    return 0, new_w, new_w, "reset", (
+        f"Failed {scheme}: restart {staged_scheme(stages[0])} at {new_w:g} kg")

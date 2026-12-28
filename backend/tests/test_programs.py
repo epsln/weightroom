@@ -447,3 +447,188 @@ def test_week_streak(conn):
     s = stats.week_streak(conn, today=today)
     assert (s["current"], s["best"], s["this_week_sessions"]) == (4, 4, 1)
     assert stats.week_streak(conn, today=date(2030, 2, 1))["current"] == 0
+
+
+def staged_rule(**kw):
+    rule = {
+        "stages": [{"sets": 5, "reps": 3, "amrap": True},
+                   {"sets": 6, "reps": 2, "amrap": True},
+                   {"sets": 10, "reps": 1, "amrap": True}],
+        "increment_kg": 5,
+        "start_pct_1rm": 0.85,
+        "reset": "restart",
+    }
+    rule.update(kw)
+    return rule
+
+
+def staged_program(exercise="Squat (Barbell)", rule=None, repeat=True, days=1):
+    rx_ = {"exercise": exercise, "progression_type": "staged", "staged_rule": rule or staged_rule()}
+    return {
+        "name": "Staged",
+        "repeat": repeat,
+        "weeks": [{"days": [{"title": f"Day {i + 1}", "prescriptions": [rx_]} for i in range(days)]}],
+    }
+
+
+def log_staged_sets(client, wid, nxt, sets_for):  # noqa: F811
+    body = {
+        "finished_at": "2031-01-01T18:00:00+01:00",
+        "enrollment_id": nxt["enrollment_id"],
+        "program_day_id": nxt["program_day_id"],
+        "exercises": [{"name": e["exercise"], "sets": sets_for(e)} for e in nxt["exercises"]],
+    }
+    r = client.put(f"/api/workouts/{wid}", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def reps_for(exercise, reps, set_type="working"):
+    return [{"weight_kg": exercise["target_weight_kg"], "reps": r, "set_type": set_type} for r in reps]
+
+
+def test_staged_validation_and_export(client):  # noqa: F811
+    bad_rules = [
+        None,
+        staged_rule(start_pct_1rm=None),
+        staged_rule(stages=[]),
+        staged_rule(increment_kg=0),
+        staged_rule(stages=[{"sets": 0, "reps": 3}]),
+        staged_rule(reset="bogus"),
+    ]
+    for rule in bad_rules:
+        body = staged_program(rule=rule if rule is not None else staged_rule())
+        if rule is None:
+            body["weeks"][0]["days"][0]["prescriptions"][0].pop("staged_rule")
+        assert client.post("/api/programs", json=body).status_code == 422
+    # staged does not mix with set-by-set rows or amrap_rule
+    body = staged_program()
+    body["weeks"][0]["days"][0]["prescriptions"][0]["amrap_rule"] = {"mode": "load", "tiers": [{"min_reps": 0, "increment_kg": 0}]}
+    assert client.post("/api/programs", json=body).status_code == 422
+    body = staged_program()
+    body["weeks"][0]["days"][0]["prescriptions"][0]["sets"] = [{"rep_min": 3, "progression_type": "pct_1rm", "target_pct_1rm": 0.8}]
+    assert client.post("/api/programs", json=body).status_code == 422
+
+    ok = client.post("/api/programs", json=staged_program()).json()
+    assert ok["repeat"] == 1
+    rx_ = ok["weeks"][0]["days"][0]["prescriptions"][0]
+    assert rx_["progression_type"] == "staged" and rx_["staged_rule"]["stages"][0]["reps"] == 3
+    exported = client.get(f"/api/programs/{ok['id']}/export").json()
+    assert exported["repeat"] is True and exported["weeks"][0]["days"][0]["prescriptions"][0]["staged_rule"] == rx_["staged_rule"]
+    copy = client.post("/api/programs/import", json=exported).json()
+    assert client.get(f"/api/programs/{copy['id']}/export").json() == exported
+
+
+def test_gzclp_t1_stages_and_reset(client):  # noqa: F811
+    p = client.post("/api/programs", json=staged_program()).json()
+    client.put(f"/api/training-maxes/{lib_id(client, 'Squat (Barbell)')}", json={"weight_kg": 100})
+    client.post(f"/api/programs/{p['id']}/enroll")
+    nxt = client.get("/api/workouts/next").json()
+    sq = nxt["exercises"][0]
+    assert sq["stage_index"] == 0 and sq["stage_count"] == 3
+    assert sq["target_weight_kg"] == 85 and sq["target_reps"] == "3"
+    assert len(sq["sets"]) == 5 and sq["sets"][-1]["set_type"] == "amrap"
+    assert sq["sets"][-1]["target_reps"] == "3+"
+
+    # success: all 15 reps -> +5 kg, same stage
+    log_staged_sets(client, "wr-stg-00000001", nxt, lambda e: reps_for(e, [3, 3, 3, 3, 3], "amrap"))
+    nxt = client.get("/api/workouts/next").json()
+    sq = nxt["exercises"][0]
+    assert sq["target_weight_kg"] == 90 and sq["stage_index"] == 0 and len(sq["sets"]) == 5
+    # re-uploading the same workout does not advance again
+    log_staged_sets(client, "wr-stg-00000001", nxt, lambda e: reps_for(e, [3, 3, 3, 3, 3], "amrap"))
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_weight_kg"] == 90
+
+    # fail 5x3 at 90 -> 6x2 same weight
+    log_staged_sets(client, "wr-stg-00000002", nxt, lambda e: reps_for(e, [3, 3, 3, 3, 2], "amrap"))
+    sq = client.get("/api/workouts/next").json()["exercises"][0]
+    assert sq["target_weight_kg"] == 90 and sq["stage_index"] == 1 and len(sq["sets"]) == 6
+    assert sq["sets"][-1]["target_reps"] == "2+"
+
+    # success 6x2 -> +5 kg, still 6x2
+    nxt = client.get("/api/workouts/next").json()
+    log_staged_sets(client, "wr-stg-00000003", nxt, lambda e: reps_for(e, [2] * 6, "amrap"))
+    sq = client.get("/api/workouts/next").json()["exercises"][0]
+    assert sq["target_weight_kg"] == 95 and sq["stage_index"] == 1 and len(sq["sets"]) == 6
+
+    # fail 6x2 -> 10x1
+    nxt = client.get("/api/workouts/next").json()
+    log_staged_sets(client, "wr-stg-00000004", nxt, lambda e: reps_for(e, [2, 2, 2, 2, 2, 1], "amrap"))
+    sq = client.get("/api/workouts/next").json()["exercises"][0]
+    assert sq["target_weight_kg"] == 95 and sq["stage_index"] == 2 and len(sq["sets"]) == 10
+
+    # fail 10x1 -> reset to 5x3 at 85% of the current TM
+    nxt = client.get("/api/workouts/next").json()
+    log_staged_sets(client, "wr-stg-00000005", nxt, lambda e: reps_for(e, [1] * 9, "amrap"))
+    sq = client.get("/api/workouts/next").json()["exercises"][0]
+    assert sq["target_weight_kg"] == 85 and sq["stage_index"] == 0 and len(sq["sets"]) == 5
+
+
+def test_gzclp_t2_reset_adds_weight_and_t3_amrap_target(client):  # noqa: F811
+    t2 = staged_rule(
+        stages=[{"sets": 3, "reps": 10}, {"sets": 3, "reps": 8}, {"sets": 3, "reps": 6}],
+        increment_kg=2.5, start_pct_1rm=0.65, reset="add", reset_add_kg=7.5,
+    )
+    p = client.post("/api/programs", json=staged_program("Bench Press (Barbell)", t2)).json()
+    client.put(f"/api/training-maxes/{lib_id(client, 'Bench Press (Barbell)')}", json={"weight_kg": 100})
+    client.post(f"/api/programs/{p['id']}/enroll")
+    nxt = client.get("/api/workouts/next").json()
+    assert nxt["exercises"][0]["target_weight_kg"] == 65
+    log_staged_sets(client, "wr-t2-00000001", nxt, lambda e: reps_for(e, [10, 10, 10]))
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_weight_kg"] == 67.5
+    nxt = client.get("/api/workouts/next").json()
+    log_staged_sets(client, "wr-t2-00000002", nxt, lambda e: reps_for(e, [10, 10, 9]))
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_reps"] == "8"
+    nxt = client.get("/api/workouts/next").json()
+    log_staged_sets(client, "wr-t2-00000003", nxt, lambda e: reps_for(e, [8, 8, 7]))
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_reps"] == "6"
+    nxt = client.get("/api/workouts/next").json()
+    log_staged_sets(client, "wr-t2-00000004", nxt, lambda e: reps_for(e, [6, 6, 5]))
+    nxt = client.get("/api/workouts/next").json()
+    assert nxt["exercises"][0]["target_weight_kg"] == 72.5 and nxt["exercises"][0]["target_reps"] == "10"
+
+    t3 = staged_rule(
+        stages=[{"sets": 3, "reps": 15, "amrap": True}],
+        increment_kg=2.5, start_pct_1rm=None, start_weight_kg=20,
+        amrap_target_reps=25, fail_deload_pct=0.1,
+    )
+    p3 = client.post("/api/programs", json=staged_program("Lat Pulldown", t3)).json()
+    client.post(f"/api/programs/{p3['id']}/enroll")
+    nxt = client.get("/api/workouts/next").json()
+    assert nxt["exercises"][0]["target_weight_kg"] == 20
+    # base reps met, last AMRAP only 20 (<25): same weight
+    log_staged_sets(client, "wr-t3-00000001", nxt, lambda e: reps_for(e, [15, 15, 20], "working")[:2] + [{"weight_kg": 20, "reps": 20, "set_type": "amrap"}])
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_weight_kg"] == 20
+    nxt = client.get("/api/workouts/next").json()
+    # last AMRAP reaches 25 -> +2.5 kg
+    log_staged_sets(client, "wr-t3-00000002", nxt, lambda e: reps_for(e, [15, 15, 25], "working")[:2] + [{"weight_kg": 20, "reps": 25, "set_type": "amrap"}])
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_weight_kg"] == 22.5
+    nxt = client.get("/api/workouts/next").json()
+    # fail base volume -> deload 10% (22.5 * 0.9 = 20.25 -> 20)
+    log_staged_sets(client, "wr-t3-00000003", nxt, lambda e: [
+        {"weight_kg": 22.5, "reps": 15, "set_type": "working"},
+        {"weight_kg": 22.5, "reps": 15, "set_type": "working"},
+        {"weight_kg": 22.5, "reps": 5, "set_type": "amrap"},
+    ])
+    assert client.get("/api/workouts/next").json()["exercises"][0]["target_weight_kg"] == 20
+
+
+def test_repeating_program_wraps_and_never_finishes(client):  # noqa: F811
+    body = {
+        "name": "Loop",
+        "repeat": True,
+        "weeks": [{"days": [
+            {"title": "A", "prescriptions": [rx("Squat", progression_type="rpe", target_rpe=8)]},
+            {"title": "B", "prescriptions": [rx("Squat", progression_type="rpe", target_rpe=8)]},
+        ]}],
+    }
+    p = client.post("/api/programs", json=body).json()
+    client.post(f"/api/programs/{p['id']}/enroll")
+    nxt = client.get("/api/workouts/next").json()
+    log(client, "wr-loop-00000001", nxt)
+    nxt = client.get("/api/workouts/next").json()
+    assert nxt["day_num"] == 2
+    log(client, "wr-loop-00000002", nxt)
+    nxt = client.get("/api/workouts/next").json()
+    assert nxt["day_num"] == 1
+    assert client.get("/api/enrollments/active").json()["active"] == 1
