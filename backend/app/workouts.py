@@ -88,7 +88,11 @@ def save(conn: sqlite3.Connection, workout: dict) -> None:
             logged: dict[str, list[dict]] = {}
             for ex in workout.get("exercises") or []:
                 logged.setdefault(ex["name"].strip().lower(), []).extend(ex.get("sets") or [])
-            programs.apply_amrap_tms(conn, session["program_day_id"], logged, plate_step(conn))
+            step = plate_step(conn)
+            programs.apply_amrap_tms(conn, session["program_day_id"], logged, step)
+            programs.apply_staged_progression(
+                conn, session["enrollment_id"], session["program_day_id"], logged, step
+            )
 
 
 def delete(conn: sqlite3.Connection, session_id: str) -> bool:

@@ -16,7 +16,35 @@ export interface Profile {
   lift_map?: Record<Lift, string[]>
 }
 
-export type ProgressionType = 'rpe' | 'rir' | 'pct_1rm' | 'linear' | 'double'
+export type ProgressionType = 'rpe' | 'rir' | 'pct_1rm' | 'linear' | 'double' | 'staged'
+
+export interface StageDef {
+  sets: number
+  reps: number
+  amrap?: boolean
+}
+
+/** Automatic stage/rep-scheme progression (e.g. GZCLP 5x3 -> 6x2 -> 10x1). */
+export interface StagedRule {
+  stages: StageDef[]
+  increment_kg: number
+  start_pct_1rm?: number | null
+  start_weight_kg?: number | null
+  reset?: 'restart' | 'add'
+  reset_add_kg?: number | null
+  amrap_target_reps?: number | null
+  fail_deload_pct?: number | null
+}
+
+export interface StageChange {
+  exercise: string
+  from_stage: number
+  to_stage: number
+  from_kg: number
+  to_kg: number
+  outcome: 'progress' | 'stage' | 'reset' | 'deload'
+  message: string
+}
 
 export interface LibraryExercise {
   id: Id
@@ -76,6 +104,7 @@ export interface PrescriptionInput {
   increment_kg?: number | null
   double_trigger?: DoubleTrigger | null
   amrap_rule?: AmrapRule | null
+  staged_rule?: StagedRule | null
   rest_sec?: number | null
   notes?: string | null
 }
@@ -83,6 +112,7 @@ export interface PrescriptionInput {
 export interface ProgramInput {
   name: string
   description?: string | null
+  repeat?: boolean | null
   weeks: { days: { title?: string | null; prescriptions: PrescriptionInput[] }[] }[]
 }
 
@@ -120,6 +150,7 @@ export interface ProgramSummary {
   description: string | null
   weeks_count: number
   days_per_week: number
+  repeat: number
   updated_at: string
   enrollment: Enrollment | null
 }
@@ -137,6 +168,8 @@ export interface NextExercise extends Omit<Prescription, 'sets'> {
   e1rm_kg: number | null
   training_max_kg: number | null
   reason: string | null
+  stage_index?: number | null
+  stage_count?: number | null
 }
 
 export interface NextWorkout {

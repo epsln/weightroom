@@ -96,6 +96,7 @@ export default function ProgramDetail() {
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Stack.Screen options={{ title: program.name }} />
       {program.description && <T muted>{program.description}</T>}
+      {!!program.repeat && <T small style={{ color: colors.accent }}>Repeats continuously after the last day.</T>}
       {enrolled ? (
         <Card>
           <T style={{ color: colors.ok }}>

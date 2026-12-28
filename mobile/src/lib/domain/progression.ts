@@ -3,6 +3,9 @@
  * prescription into a target load. All weights are kg, rounded to the plate step.
  */
 import { E1RM_MAX_REPS, pyRound } from './config'
+import type { StageDef, StagedRule } from '../types'
+
+export type { StageDef, StagedRule } from '../types'
 
 export type LastSets = [weightKg: number, reps: number][]
 export type Tiers = [minReps: number, incrementKg: number][]
@@ -136,4 +139,82 @@ export function amrapLoad(
   const inc = amrapIncrement(amrapReps, tiers)
   if (inc === 0) return [load, `Repeat: ${amrapReps} reps on the AMRAP set`]
   return [roundStep(load + inc, stepKg), `${inc >= 0 ? '+' : ''}${g(inc)} kg: ${amrapReps} reps on the AMRAP set`]
+}
+
+export type StagedLogged = [weightKg: number, reps: number, setType: string | null | undefined]
+
+export function stagedScheme(stage: StageDef): string {
+  const reps = stage.amrap ? `${stage.reps}+` : String(stage.reps)
+  return `${stage.sets}×${reps}`
+}
+
+/** Starting working weight: explicit kg wins over a percentage of the training max. */
+export function stagedInitial(rule: StagedRule, tmKg: number | null, stepKg: number): number | null {
+  if (rule.start_weight_kg != null) return roundStep(rule.start_weight_kg, stepKg)
+  if (rule.start_pct_1rm != null && tmKg) return roundStep(tmKg * rule.start_pct_1rm, stepKg)
+  return null
+}
+
+/** Advance a staged progression from the logged working sets. */
+export function stagedAdvance(
+  rule: StagedRule,
+  stageIdx: number,
+  weightKg: number | null,
+  cycleStartKg: number | null,
+  logged: StagedLogged[],
+  tmKg: number | null,
+  stepKg: number,
+): [number, number, number, string, string] {
+  const stages = rule.stages
+  const idx = Math.max(0, Math.min(stageIdx, stages.length - 1))
+  const work = logged.filter(([, , t]) => t !== 'dropset')
+  const initial = stagedInitial(rule, tmKg, stepKg)
+  if (!work.length) {
+    const w = weightKg ?? initial
+    if (w == null) return [idx, 0, 0, 'none', 'No sets logged']
+    const c = cycleStartKg ?? w
+    return [idx, w, c, 'none', 'No sets logged']
+  }
+  const load = Math.max(...work.map(([w]) => w))
+  const current = weightKg ?? initial ?? load
+  const cycleStart = cycleStartKg ?? current
+  const stage = stages[idx]
+  const needed = stage.sets
+  const top = work.filter(([w]) => w === load).map(([, r, t]) => [r, t] as [number, string | null | undefined])
+  const baseHit = top.length >= needed && top.slice(0, needed).reduce((a, [r]) => a + r, 0) >= needed * stage.reps
+  const amrapReps = top.find(([, t]) => t === 'amrap')?.[0] ?? null
+  const target = rule.amrap_target_reps
+  const deload = rule.fail_deload_pct
+  const scheme = stagedScheme(stage)
+  const inc = rule.increment_kg
+  const keep = (outcome: string, msg: string): [number, number, number, string, string] => [idx, current, cycleStart, outcome, msg]
+
+  if (target != null) {
+    if (baseHit && amrapReps != null && amrapReps >= target) {
+      return [idx, roundStep(load + inc, stepKg), cycleStart, 'progress', `+${g(inc)} kg: ${amrapReps} reps on the AMRAP set reached ${target}`]
+    }
+    if (!baseHit && deload) {
+      const newW = roundStep(load * (1 - deload), stepKg)
+      return [idx, newW, cycleStart, 'deload', `Failed ${scheme}: lower ${g(deload * 100)}% for next session`]
+    }
+    const goal = baseHit ? `${target} reps on the AMRAP set` : `${needed * stage.reps} total reps`
+    return keep('repeat', `Same weight: aim for ${goal}`)
+  }
+
+  if (baseHit) return [idx, roundStep(load + inc, stepKg), cycleStart, 'progress', `+${g(inc)} kg: completed ${scheme}`]
+  if (deload) {
+    const newW = roundStep(load * (1 - deload), stepKg)
+    return [idx, newW, cycleStart, 'deload', `Failed ${scheme}: lower ${g(deload * 100)}% for next session`]
+  }
+  if (idx + 1 < stages.length) {
+    const nxt = stages[idx + 1]
+    return [idx + 1, load, cycleStart, 'stage', `Failed ${scheme}: switch to ${stagedScheme(nxt)} at ${g(load)} kg`]
+  }
+  if ((rule.reset ?? 'restart') === 'add') {
+    const add = rule.reset_add_kg ?? inc
+    const newW = roundStep(cycleStart + add, stepKg)
+    return [0, newW, newW, 'reset', `Failed ${scheme}: restart at ${stagedScheme(stages[0])} with ${g(newW)} kg`]
+  }
+  const newW = initial ?? cycleStart
+  return [0, newW, newW, 'reset', `Failed ${scheme}: restart ${stagedScheme(stages[0])} at ${g(newW)} kg`]
 }

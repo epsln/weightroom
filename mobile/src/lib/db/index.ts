@@ -12,6 +12,13 @@ export async function migrate(db: Db): Promise<void> {
   if (version > SCHEMA_VERSION) {
     throw new Error(`Database version ${version} is newer than this app (${SCHEMA_VERSION}). Update the app.`)
   }
+  // The 0.2.1 hotfix also shipped user_version 3 (a different migration). If an
+  // install came from that build, its schema is missing this branch's migration 3,
+  // so run it now instead of treating the database as up to date.
+  if (version >= 3) {
+    const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(programs)')
+    if (!cols.some((c) => c.name === 'repeat')) version = 2
+  }
   while (version < SCHEMA_VERSION) {
     const sql = MIGRATIONS[version]
     const next = version + 1

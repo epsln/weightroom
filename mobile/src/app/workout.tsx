@@ -51,12 +51,11 @@ export default function Workout() {
           setSaving(true)
           finishWorkout(draft, api, session?.server)
             .then((r) => {
-              if (r.tm_changes.length) {
-                Alert.alert(
-                  'Training maxes updated',
-                  r.tm_changes.map((c) => `${c.exercise}: ${fmtWeight(c.from_kg, draft.units)} → ${fmtWeight(c.to_kg, draft.units)} ${draft.units} (${c.reps} reps)`).join('\n'),
-                )
-              }
+              const lines = [
+                ...r.tm_changes.map((c) => `${c.exercise}: TM ${fmtWeight(c.from_kg, draft.units)} → ${fmtWeight(c.to_kg, draft.units)} ${draft.units} (${c.reps} reps)`),
+                ...r.stage_changes.map((c) => `${c.exercise}: ${c.message}`),
+              ]
+              if (lines.length) Alert.alert('Program updated', lines.join('\n'))
             })
             .catch((e) => Alert.alert('Could not save the workout', `${errorMessage(e)}\nIt is still in progress.`))
             .finally(() => setSaving(false))

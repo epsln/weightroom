@@ -50,6 +50,17 @@ test('linear / double / amrap', () => {
   }
 })
 
+test('staged progression', () => {
+  for (const c of cases.staged_advance) {
+    const out = p.stagedAdvance(c.rule, c.idx, c.weight, c.cycle, c.logged, c.tm, c.step)
+    close(out[0], c.out[0], `staged idx ${JSON.stringify(c)}`)
+    close(out[1], c.out[1], `staged weight ${JSON.stringify(c)}`)
+    close(out[2], c.out[2], `staged cycle ${JSON.stringify(c)}`)
+    assert.equal(out[3], c.out[3], `staged outcome ${JSON.stringify(c)}`)
+    assert.equal(out[4], c.out[4], `staged message ${JSON.stringify(c)}`)
+  }
+})
+
 test('estimate / dots', () => {
   for (const c of cases.estimate) {
     close(estimate1rm(c.sets, c.as_of), c.out, `estimate as of ${c.as_of}`)

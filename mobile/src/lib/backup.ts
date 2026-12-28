@@ -6,7 +6,7 @@ import type { PendingUpload } from './queue'
 
 export const BACKUP_FORMAT = 'weightroom.backup/v1'
 // Parent tables precede dependent rows, so restored foreign keys are checked throughout.
-export const TABLES = ['profile', 'exercises', 'programs', 'program_days', 'program_prescriptions', 'enrollments', 'training_maxes', 'bodyweight', 'sessions', 'sets', 'outbox', 'tombstones', 'sync_state'] as const
+export const TABLES = ['profile', 'exercises', 'programs', 'program_days', 'program_prescriptions', 'enrollments', 'program_progression_state', 'training_maxes', 'bodyweight', 'sessions', 'sets', 'outbox', 'tombstones', 'sync_state'] as const
 type Table = (typeof TABLES)[number]
 type Row = Record<string, Param>
 

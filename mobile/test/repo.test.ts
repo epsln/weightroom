@@ -14,6 +14,7 @@ import * as prof from '../src/lib/repo/profile'
 import { insert, RepoError, type Param } from '../src/lib/repo/sql'
 import * as st from '../src/lib/repo/stats'
 import * as wk from '../src/lib/repo/workouts'
+import { PROGRAM_TEMPLATES } from '../src/lib/templates'
 import type { Lift } from '../src/lib/types'
 import { memoryDb, strip } from './helpers'
 
@@ -256,4 +257,123 @@ test('custom lift mappings re-tag history and reject ambiguous assignment', asyn
 
   // A repeated update with the same mapping does not claim a change.
   assert.equal(await prof.updateProfile(db, { lift_map: { squat: ['My Squat'], bench: [], deadlift: [] } }), false)
+})
+
+test('staged progression advances, changes stage, resets and applies once per workout', async () => {
+  const db = memoryDb()
+  const rule = {
+    stages: [
+      { sets: 5, reps: 3, amrap: true },
+      { sets: 6, reps: 2, amrap: true },
+      { sets: 10, reps: 1, amrap: true },
+    ],
+    increment_kg: 5,
+    start_pct_1rm: 0.85,
+    reset: 'restart' as const,
+  }
+  const id = await pg.saveProgram(db, {
+    name: 'GZCLP',
+    repeat: true,
+    weeks: [{ days: [{ title: 'Squat', prescriptions: [{ exercise: 'Squat (Barbell)', progression_type: 'staged', staged_rule: rule }] }] }],
+  })
+  const exerciseId = (await ex.idFor(db, 'Squat (Barbell)', true))!
+  await ex.setTrainingMax(db, exerciseId, { weight_kg: 100 })
+  const enrollment = await pg.enroll(db, id)
+
+  let next = (await pg.nextWorkout(db))!
+  assert.equal(next.exercises[0].target_weight_kg, 85)
+  assert.equal(next.exercises[0].sets.length, 5)
+  assert.equal(next.exercises[0].sets.at(-1)?.target_reps, '3+')
+  assert.equal(next.exercises[0].stage_index, 0)
+
+  const log = async (wid: string, reps: number[], amrapLast = true) => {
+    const day = (await pg.nextWorkout(db))!
+    const body = {
+      finished_at: `2031-01-${wid.slice(-2)}T18:00:00`,
+      enrollment_id: enrollment.id,
+      program_day_id: day.program_day_id,
+      exercises: [{
+        name: 'Squat (Barbell)',
+        sets: reps.map((r, i) => ({
+          weight_kg: day.exercises[0].target_weight_kg!,
+          reps: r,
+          set_type: (amrapLast && i === reps.length - 1 ? 'amrap' : 'working') as 'amrap' | 'working',
+        })),
+      }],
+    }
+    return wk.saveWorkout(db, wid, body)
+  }
+
+  const saved = await log('wr-staged-01', [3, 3, 3, 3, 3])
+  assert.equal(saved.stage_changes.length, 1)
+  assert.equal(saved.stage_changes[0].outcome, 'progress')
+  next = (await pg.nextWorkout(db))!
+  assert.equal(next.exercises[0].target_weight_kg, 90)
+  assert.equal(next.exercises[0].sets.length, 5)
+  // Editing/re-uploading the same workout must not advance twice.
+  await log('wr-staged-01', [3, 3, 3, 3, 3])
+  assert.equal((await pg.nextWorkout(db))!.exercises[0].target_weight_kg, 90)
+
+  await log('wr-staged-02', [3, 3, 3, 3, 2])
+  next = (await pg.nextWorkout(db))!
+  assert.equal(next.exercises[0].target_weight_kg, 90)
+  assert.equal(next.exercises[0].sets.length, 6)
+  assert.equal(next.exercises[0].stage_index, 1)
+
+  await log('wr-staged-03', [2, 2, 2, 2, 2, 2])
+  next = (await pg.nextWorkout(db))!
+  assert.equal(next.exercises[0].target_weight_kg, 95)
+  assert.equal(next.exercises[0].sets.length, 6)
+
+  await log('wr-staged-04', [2, 2, 2, 2, 2, 1])
+  next = (await pg.nextWorkout(db))!
+  assert.equal(next.exercises[0].target_weight_kg, 95)
+  assert.equal(next.exercises[0].sets.length, 10)
+
+  const reset = await log('wr-staged-05', [1, 1, 1, 1, 1, 1, 1, 1, 1])
+  assert.equal(reset.stage_changes[0].outcome, 'reset')
+  next = (await pg.nextWorkout(db))!
+  assert.equal(next.exercises[0].target_weight_kg, 85)
+  assert.equal(next.exercises[0].sets.length, 5)
+  assert.equal(next.exercises[0].stage_index, 0)
+})
+
+test('repeating program wraps to the first day and keeps applying progression', async () => {
+  const db = memoryDb()
+  const rx = { exercise: 'Squat', sets_count: 1, rep_min: 5, progression_type: 'linear', increment_kg: 2.5 }
+  const id = await pg.saveProgram(db, {
+    name: 'Loop',
+    repeat: true,
+    weeks: [{ days: [{ title: 'A', prescriptions: [rx] }, { title: 'B', prescriptions: [rx] }] }],
+  })
+  const enrollment = await pg.enroll(db, id)
+  const doDay = async (wid: string, weight: number) => {
+    const day = (await pg.nextWorkout(db))!
+    await wk.saveWorkout(db, wid, {
+      finished_at: `2031-02-${wid.slice(-2)}T18:00:00`,
+      enrollment_id: enrollment.id,
+      program_day_id: day.program_day_id,
+      exercises: [{ name: 'Squat', sets: [{ weight_kg: weight, reps: 5 }] }],
+    })
+    return day.day_num
+  }
+  assert.equal(await doDay('wr-loopaa-01', 100), 1)
+  assert.equal(await doDay('wr-loopaa-02', 102.5), 2)
+  assert.equal((await pg.nextWorkout(db))!.day_num, 1)
+  assert.equal((await pg.activeEnrollment(db))?.active, 1)
+})
+
+test('program templates validate, save and round-trip', async () => {
+  const db = memoryDb()
+  for (const template of PROGRAM_TEMPLATES) {
+    const id = await pg.saveProgram(db, template.body)
+    const exported = (await pg.exportProgram(db, id))!
+    assert.equal(exported.repeat, true)
+    const copy = await pg.importProgram(db, exported)
+    assert.equal((await pg.exportProgram(db, copy))?.name, exported.name)
+  }
+  const gzclp = PROGRAM_TEMPLATES.find((t) => t.id === 'gzclp')!
+  const id = await pg.saveProgram(db, gzclp.body)
+  const missing = await pg.missingTrainingMaxes(db, id)
+  assert.deepEqual(missing, ['Bench Press (Barbell)', 'Deadlift (Barbell)', 'Overhead Press', 'Squat (Barbell)'])
 })

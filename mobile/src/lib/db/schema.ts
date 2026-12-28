@@ -183,6 +183,53 @@ INSERT INTO profile (id, updated_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%SZ', '
 `,
   // 2: original upload destination survives after the pending queue entry is sent.
   `ALTER TABLE sessions ADD COLUMN upload_destination TEXT NULL;`,
+  // 3: repeating programs, staged progression rules (e.g. GZCLP) and progression state.
+  `
+ALTER TABLE programs ADD COLUMN repeat INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE program_prescriptions_new (
+    id               TEXT PRIMARY KEY,
+    program_day_id   TEXT NOT NULL REFERENCES program_days(id) ON DELETE CASCADE,
+    order_idx        INTEGER NOT NULL,
+    exercise_id      TEXT NOT NULL REFERENCES exercises(id),
+    sets_count       INTEGER NOT NULL CHECK (sets_count >= 1),
+    rep_min          INTEGER NOT NULL CHECK (rep_min >= 0),
+    rep_max          INTEGER NULL,
+    set_type         TEXT NOT NULL DEFAULT 'working' CHECK (set_type IN ('working', 'amrap', 'dropset')),
+    progression_type TEXT NOT NULL DEFAULT 'rpe' CHECK (progression_type IN ('rpe', 'rir', 'pct_1rm', 'linear', 'double', 'staged')),
+    target_rpe       REAL NULL,
+    target_rir       REAL NULL,
+    target_pct_1rm   REAL NULL,
+    increment_kg     REAL NULL,
+    double_trigger   TEXT NULL,
+    rest_sec         INTEGER NULL,
+    notes            TEXT NULL,
+    sets_json        TEXT NULL,
+    amrap_rule_json  TEXT NULL,
+    staged_rule_json TEXT NULL
+);
+INSERT INTO program_prescriptions_new
+    (id, program_day_id, order_idx, exercise_id, sets_count, rep_min, rep_max, set_type,
+     progression_type, target_rpe, target_rir, target_pct_1rm, increment_kg, double_trigger,
+     rest_sec, notes, sets_json, amrap_rule_json)
+SELECT id, program_day_id, order_idx, exercise_id, sets_count, rep_min, rep_max, set_type,
+     progression_type, target_rpe, target_rir, target_pct_1rm, increment_kg, double_trigger,
+     rest_sec, notes, sets_json, amrap_rule_json
+FROM program_prescriptions;
+DROP TABLE program_prescriptions;
+ALTER TABLE program_prescriptions_new RENAME TO program_prescriptions;
+CREATE INDEX idx_prescriptions_day ON program_prescriptions(program_day_id);
+CREATE TABLE program_progression_state (
+    enrollment_id              TEXT NOT NULL REFERENCES enrollments(id) ON DELETE CASCADE,
+    program_day_id             TEXT NOT NULL REFERENCES program_days(id) ON DELETE CASCADE,
+    exercise_id                TEXT NOT NULL REFERENCES exercises(id),
+    occurrence                 INTEGER NOT NULL DEFAULT 0,
+    stage_idx                  INTEGER NOT NULL DEFAULT 0,
+    weight_kg                  REAL NOT NULL CHECK (weight_kg >= 0),
+    cycle_start_weight_kg      REAL NOT NULL CHECK (cycle_start_weight_kg >= 0),
+    updated_at                 TEXT NOT NULL,
+    PRIMARY KEY (enrollment_id, program_day_id, exercise_id, occurrence)
+);
+`,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length
